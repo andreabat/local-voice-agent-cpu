@@ -1,19 +1,94 @@
-"""Avvia l'interfaccia Web locale stile Voice Mode (FastAPI + WebSocket)."""
+"""Avvia l'interfaccia Web locale stile Voice Mode (FastAPI + WebSocket, opzionale HTTPS + QR)."""
 
 from __future__ import annotations
 
 import argparse
+import shutil
+import socket
+import subprocess
 from pathlib import Path
 
+import segno
 import uvicorn
 
 from voice_agent.web_server import WebAgentConfig, create_app
 
+CERT_CACHE_DIR = Path.home() / ".cache" / "local-voice-agent" / "certs"
+
+
+def _detect_lan_ip() -> str:
+    """Rileva l'IP locale LAN senza inviare traffico di rete."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+
+
+def _ensure_local_tls_cert(lan_ip: str) -> tuple[Path, Path]:
+    """Genera (o riusa) un certificato TLS locale con SAN per localhost + IP LAN."""
+    CERT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    safe_ip = lan_ip.replace(":", "_")
+    cert_path = CERT_CACHE_DIR / f"voice-{safe_ip}.crt"
+    key_path = CERT_CACHE_DIR / f"voice-{safe_ip}.key"
+    if cert_path.is_file() and key_path.is_file():
+        return cert_path, key_path
+
+    if shutil.which("mkcert"):
+        subprocess.run(
+            [
+                "mkcert",
+                "-cert-file",
+                str(cert_path),
+                "-key-file",
+                str(key_path),
+                "localhost",
+                "127.0.0.1",
+                lan_ip,
+            ],
+            check=True,
+        )
+        return cert_path, key_path
+
+    if not shutil.which("openssl"):
+        raise RuntimeError("Serve 'openssl' (o 'mkcert') per generare il certificato TLS locale (--https).")
+
+    san = f"DNS:localhost,IP:127.0.0.1,IP:{lan_ip}"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-sha256",
+            "-days",
+            "365",
+            "-nodes",
+            "-keyout",
+            str(key_path),
+            "-out",
+            str(cert_path),
+            "-subj",
+            "/CN=Local Voice Agent",
+            "-addext",
+            f"subjectAltName={san}",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return cert_path, key_path
+
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Voice Mode Web UI locale (100% CPU)")
-    p.add_argument("--host", default="127.0.0.1", help="Host bind (default: 127.0.0.1)")
-    p.add_argument("--port", type=int, default=8080, help="Porta HTTP (default: 8080)")
+    p.add_argument("--host", default=None, help="Host bind (default: 127.0.0.1, oppure 0.0.0.0 con --https)")
+    p.add_argument("--port", type=int, default=8080, help="Porta HTTP/HTTPS (default: 8080)")
+    p.add_argument("--https", action="store_true", help="Abilita HTTPS locale + QR code per accesso da smartphone in LAN/Tailscale")
+    p.add_argument("--ssl-certfile", type=Path, default=None, help="Percorso certificato TLS personalizzato (.crt/.pem)")
+    p.add_argument("--ssl-keyfile", type=Path, default=None, help="Percorso chiave privata TLS personalizzata (.key)")
     p.add_argument("--model", default="qwen3:8b", help="Modello Ollama (default: qwen3:8b)")
     p.add_argument("--ollama-url", default="http://localhost:11434", help="URL Ollama")
     p.add_argument("--asr", choices=["tinyasr", "parakeet"], default="tinyasr", help="Motore ASR (default: tinyasr)")
@@ -21,9 +96,26 @@ def main() -> None:
     p.add_argument("--speaker", default="giulia", help="Voce di default (es. giulia, marco)")
     p.add_argument("--voice-file", type=Path, default=None, help="File voce personalizzato (.mtv)")
     p.add_argument("--voice-transcript", default=None, help="Trascrizione voce (opzionale se esiste .json)")
+    p.add_argument("--wake-word", default=None, help="Wake word LiveKit ONNX ('hey_jarvis', 'hey_livekit' o percorso .onnx)")
+    p.add_argument("--wake-threshold", type=float, default=0.50, help="Soglia confidenza wake word (default: 0.50)")
+    p.add_argument("--wake-timeout", type=float, default=30.0, help="Secondi di inattività prima di tornare in standby (0 = mai)")
     p.add_argument("--no-turn-detector", action="store_true", help="Usa solo EOU nativo / VAD")
     p.add_argument("--no-tools", action="store_true", help="Disabilita tool locali")
     args = p.parse_args()
+
+    use_https = bool(args.https or (args.ssl_certfile and args.ssl_keyfile))
+    host = args.host if args.host is not None else ("0.0.0.0" if use_https else "127.0.0.1")
+
+    ssl_certfile: str | None = None
+    ssl_keyfile: str | None = None
+    lan_ip = _detect_lan_ip()
+
+    if use_https:
+        if args.ssl_certfile and args.ssl_keyfile:
+            cert_path, key_path = args.ssl_certfile, args.ssl_keyfile
+        else:
+            cert_path, key_path = _ensure_local_tls_cert(lan_ip)
+        ssl_certfile, ssl_keyfile = str(cert_path), str(key_path)
 
     cfg = WebAgentConfig(
         model=args.model,
@@ -35,10 +127,32 @@ def main() -> None:
         voice_transcript=args.voice_transcript,
         use_turn_detector=not args.no_turn_detector,
         enable_tools=not args.no_tools,
+        wake_word=args.wake_word,
+        wake_threshold=args.wake_threshold,
+        wake_timeout_s=args.wake_timeout,
     )
     app = create_app(cfg)
-    print(f"\nApri nel browser: http://{args.host}:{args.port}\n")
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+    scheme = "https" if use_https else "http"
+    local_url = f"{scheme}://127.0.0.1:{args.port}"
+    print(f"\nLocale: {local_url}")
+    if use_https or host == "0.0.0.0":
+        lan_url = f"{scheme}://{lan_ip}:{args.port}"
+        print(f"LAN / Smartphone: {lan_url}")
+        if use_https and not args.ssl_certfile:
+            print("(Certificato self-signed locale: al primo accesso accetta l'avviso del browser)")
+        print("\nInquadra dal telefono per aprire Voice Mode:")
+        segno.make(lan_url).terminal(compact=True)
+    print()
+
+    uvicorn.run(
+        app,
+        host=host,
+        port=args.port,
+        log_level="warning",
+        ssl_certfile=ssl_certfile,
+        ssl_keyfile=ssl_keyfile,
+    )
 
 
 if __name__ == "__main__":

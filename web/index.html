@@ -342,6 +342,7 @@
         Modello
         <select id="modelSelect"></select>
       </label>
+      <button id="standbyBtn" class="btn-ghost" type="button" style="display:none;">Standby</button>
       <button id="resetBtn" class="btn-ghost" type="button">Azzera memoria</button>
     </div>
   </header>
@@ -383,6 +384,7 @@
     const asrBadge = document.getElementById("asrBadge");
     const voiceSelect = document.getElementById("voiceSelect");
     const modelSelect = document.getElementById("modelSelect");
+    const standbyBtn = document.getElementById("standbyBtn");
     const resetBtn = document.getElementById("resetBtn");
     const micBtn = document.getElementById("micBtn");
     const interruptBtn = document.getElementById("interruptBtn");
@@ -402,8 +404,9 @@
     let micProcessor = null;
     let micActive = false;
     let ttsSampleRate = 24000;
+    let wakeWordName = null;
 
-    let agentState = "idle"; // idle | listening | thinking | speaking
+    let agentState = "idle"; // standby | idle | listening | thinking | speaking
     let micLevel = 0;
     let speakerLevel = 0;
 
@@ -428,14 +431,19 @@
 
     function setState(st) {
       agentState = st;
-      statusDot.className = "status-dot " + (st === "idle" ? "connected" : st);
+      statusDot.className = "status-dot " + (st === "idle" || st === "standby" ? "connected" : st);
+      const wakePhrase = wakeWordName ? wakeWordName.replace(/_/g, " ") : "wake word";
       const labels = {
+        standby: micActive ? `Standby · dì "${wakePhrase}"` : `Standby · avvia il microfono e dì "${wakePhrase}"`,
         idle: micActive ? "In ascolto..." : 'Premi "Avvia microfono" per parlare',
         listening: "Ti sto ascoltando...",
         thinking: "Elaboro la risposta...",
         speaking: "Sto parlando...",
       };
       stateLabel.textContent = labels[st] || st;
+      if (wakeWordName) {
+        standbyBtn.textContent = st === "standby" ? "Risveglia" : "Standby";
+      }
     }
 
     function clearScheduledAudio() {
@@ -556,6 +564,8 @@
         } else if (msg.type === "config_updated") {
           if (msg.voice) voiceSelect.value = msg.voice;
           if (msg.model) modelSelect.value = msg.model;
+        } else if (msg.type === "wake_hit") {
+          appendLog("tool", `Wake word rilevato: ${msg.name} (${msg.score})`);
         } else if (msg.type === "info" || msg.type === "error") {
           appendLog("tool", msg.message);
         }
@@ -643,7 +653,10 @@
       // Determine orb color and amplitude
       let rgb = [139, 153, 176];
       let energy = 0.08;
-      if (agentState === "listening") {
+      if (agentState === "standby") {
+        rgb = [139, 92, 246];
+        energy = 0.06 + Math.sin(phase * 1.1) * 0.03;
+      } else if (agentState === "listening") {
         rgb = [245, 166, 35];
         energy = 0.16 + micLevel * 0.85;
       } else if (agentState === "speaking") {
@@ -703,6 +716,15 @@
 
       modelSelect.innerHTML = meta.models.map(m => `<option value="${m}">${m}</option>`).join("");
       modelSelect.value = meta.model;
+
+      if (meta.wake_word) {
+        wakeWordName = meta.wake_word;
+        standbyBtn.style.display = "inline-flex";
+        standbyBtn.onclick = () => {
+          ensureAudioCtx();
+          ws?.send(JSON.stringify({ type: "set_standby", standby: agentState !== "standby" }));
+        };
+      }
 
       voiceSelect.onchange = () => ws?.send(JSON.stringify({ type: "config", voice: voiceSelect.value }));
       modelSelect.onchange = () => ws?.send(JSON.stringify({ type: "config", model: modelSelect.value }));

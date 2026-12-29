@@ -24,6 +24,7 @@ from .tools import LocalToolbox
 from .tts import KokoroTTSBackend, NeuTTSBackend, TTSBackend
 from .turn_detector import LiveKitTurnDetector
 from .vad import StreamingSileroVAD
+from .wakeword import LiveKitWakeWord, WakeWordHit, make_wake_chime
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
@@ -46,6 +47,9 @@ class WebAgentConfig:
     barge_in_ms: int = 250
     short_silence_ms: int = 350
     long_silence_ms: int = 1600
+    wake_word: str | None = None
+    wake_threshold: float = 0.50
+    wake_timeout_s: float = 30.0
 
 
 class SharedVoiceRuntime:
@@ -101,6 +105,19 @@ class SharedVoiceRuntime:
             print(f"  [5/5] Ollama ({cfg.model}) pre-caricato in RAM")
         except Exception as exc:
             print(f"  [5/5] Avviso warmup Ollama: {exc}")
+
+        self.wake_word: LiveKitWakeWord | None = None
+        self.wake_chime: np.ndarray | None = None
+        if cfg.wake_word:
+            self.wake_word = LiveKitWakeWord(
+                model_spec=cfg.wake_word,
+                threshold=cfg.wake_threshold,
+            )
+            self.wake_chime = make_wake_chime(self.tts.sample_rate)
+            print(
+                f"  [Wake] {self.wake_word.label} pronto "
+                f"(soglia={self.wake_word.threshold:.2f}, timeout={cfg.wake_timeout_s:.0f}s)"
+            )
         print(f"Server Voice Mode pronto in {time.perf_counter() - t0:.1f} s.")
 
     def _handle_timer_fire(self, message: str) -> None:
@@ -148,6 +165,9 @@ class WebVoiceSession:
         self._stop = threading.Event()
         self._cancel = threading.Event()
         self._speaking = threading.Event()
+        self._standby_requested = threading.Event()
+        self._awake = self.rt.wake_word is None
+        self._last_activity = time.monotonic()
         self._history: list[dict[str, Any]] = []
         self._history_lock = threading.Lock()
         self._resp_thread: threading.Thread | None = None
@@ -167,7 +187,34 @@ class WebVoiceSession:
         self._cached_transcript = ""
 
         self.rt.vad.reset()
+        if self.rt.wake_word is not None:
+            self.rt.wake_word.reset()
         self.rt._active_notify = self.speak_notification
+
+    @property
+    def in_standby(self) -> bool:
+        return not self._awake
+
+    def set_standby(self, standby: bool, hit: WakeWordHit | None = None) -> None:
+        if self.rt.wake_word is None:
+            return
+        if standby:
+            self.interrupt()
+            self._reset_utterance()
+            self._awake = False
+            self.rt.wake_word.reset()
+            self._emit_json({"type": "state", "state": "standby"})
+        else:
+            self._standby_requested.clear()
+            self._awake = True
+            self._last_activity = time.monotonic()
+            self.rt.vad.reset()
+            self._pre_roll.clear()
+            if hit is not None:
+                self._emit_json({"type": "wake_hit", "name": hit.name, "score": round(hit.score, 2)})
+            if self.rt.wake_chime is not None:
+                self._emit_audio(self.rt.wake_chime)
+            self._emit_json({"type": "state", "state": "idle"})
 
     def _emit_json(self, payload: dict[str, Any]) -> None:
         if self._stop.is_set():
@@ -257,6 +304,11 @@ class WebVoiceSession:
             with self._history_lock:
                 self._history.clear()
             return "Fatto! Ho azzerato la conversazione, ripartiamo pure da capo."
+        if self.rt.wake_word is not None and any(
+            p in norm for p in ("vai in standby", "torna in standby", "metti in standby", "riposati", "buonanotte")
+        ):
+            self._standby_requested.set()
+            return "Va bene, torno in standby. Chiamami quando hai bisogno!"
         m = re.search(
             r"(?:cambia\s+(?:la\s+)?voce\s+(?:in|con)|usa\s+(?:la\s+)?voce\s+(?:di\s+)?|passa\s+alla\s+voce\s+(?:di\s+)?)(\w+)",
             norm,
@@ -274,6 +326,9 @@ class WebVoiceSession:
         text = text.strip()
         if not text:
             return
+        if not self._awake:
+            self._awake = True
+            self._last_activity = time.monotonic()
         self.interrupt()
         self._emit_json({"type": "user_final", "text": text, "asr_ms": 0, "eou_ms": 0})
         self._start_response(text)
@@ -395,8 +450,29 @@ class WebVoiceSession:
             self._process_frame(frame)
 
     def _process_frame(self, frame: np.ndarray) -> None:
+        # Modalità standby: consuma solo LiveKit WakeWord ONNX
+        if not self._awake and self.rt.wake_word is not None:
+            hit = self.rt.wake_word.process_frame(frame)
+            if hit is not None:
+                self.set_standby(False, hit=hit)
+            return
+
         prob = self.rt.vad.speech_prob(frame)
         busy = self._speaking.is_set() or (self._resp_thread is not None and self._resp_thread.is_alive())
+
+        if self.rt.wake_word is not None:
+            if busy or self._in_speech:
+                self._last_activity = time.monotonic()
+            elif self._standby_requested.is_set():
+                self._standby_requested.clear()
+                self.set_standby(True)
+                return
+            elif (
+                self.rt.cfg.wake_timeout_s > 0
+                and (time.monotonic() - self._last_activity) >= self.rt.cfg.wake_timeout_s
+            ):
+                self.set_standby(True)
+                return
 
         if busy:
             if prob >= self.rt.cfg.barge_in_threshold:
@@ -563,6 +639,7 @@ def create_app(cfg: WebAgentConfig) -> FastAPI:
             "voice": runtime.tts.speaker_label.split(":", 1)[-1],
             "voices": runtime.available_voices(),
             "models": runtime.available_models(),
+            "wake_word": runtime.wake_word.name if runtime.wake_word else None,
         }
 
     @app.websocket("/ws/voice")
@@ -570,6 +647,8 @@ def create_app(cfg: WebAgentConfig) -> FastAPI:
         await ws.accept()
         loop = asyncio.get_running_loop()
         session = WebVoiceSession(runtime, ws, loop)
+        if session.in_standby:
+            await ws.send_text(json.dumps({"type": "state", "state": "standby"}))
         try:
             while True:
                 msg = await ws.receive()
@@ -584,6 +663,8 @@ def create_app(cfg: WebAgentConfig) -> FastAPI:
                         session.interrupt()
                     elif kind == "reset":
                         session.reset_memory()
+                    elif kind == "set_standby":
+                        session.set_standby(bool(data.get("standby", True)))
                     elif kind == "text":
                         session.trigger_text_turn(str(data.get("text", "")))
                     elif kind == "config":

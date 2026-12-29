@@ -151,17 +151,45 @@ Web-app locale (`FastAPI` + WebSocket audio full-duplex) con:
 - **Sottotitoli karaoke parola-per-parola** sincronizzati con `NeuTTSMini.infer_stream_with_words()`
 - **Trascrizione live** di TinyASR mentre parli
 - **Echo Cancellation WebRTC del browser** (funziona bene anche senza cuffie!)
+- **Wake Word opzionale nel browser** (`--wake-word hey_jarvis`) con stato orb *Standby*, chime al risveglio e pulsante Standby/Risveglia
+- **Modalità Smartphone / LAN in HTTPS (`--https`)**: genera automaticamente un certificato TLS locale (`openssl` / `mkcert`) e stampa un **QR code nel terminale** da inquadrare dal telefono
 - Selettore **Voce** (`.mtv` + stock), **Modello Ollama**, log live dei **Tool** e invio testuale
 
 ```fish
 # Avvia la Web UI (default: TinyASR live + NeuTTS @ http://127.0.0.1:8080)
 uv run voice_web.py
 
-# Con una voce clonata personalizzata
-uv run voice_web.py --voice-file output/voices/mia_voce.mtv
+# Con Wake Word hands-free + voce clonata
+uv run voice_web.py --wake-word hey_jarvis --voice-file output/voices/mia_voce.mtv
+
+# Accesso da smartphone in LAN/Tailscale via HTTPS + QR code nel terminale
+uv run voice_web.py --https --wake-word hey_jarvis --port 8443
 
 # Modalità ultra-leggera (TinyASR EOU nativo, senza LiveKit)
 uv run voice_web.py --no-turn-detector --voice-file output/voices/mia_voce.mtv --port 8080
+```
+
+---
+
+## 3b. Benchmark su CPU (`benchmark.py`)
+
+Misurati su **AMD Ryzen 9 7940HS** (16 thread, **100% CPU**, nessuna GPU) tramite `uv run benchmark.py --runs 3`:
+
+| Fase | Componente | Latenza | Velocità / RTF | Note |
+| :--- | :--- | :--- | :--- | :--- |
+| TTS | NeuTTS Mini 1 (`ggml` CPU) | TTFA **26 ms** / tot 265 ms | RTF 0.046 (**21.8x RT**) | 5.78s audio @ 24 kHz + timestamp parole |
+| TTS | Kokoro-82M (ONNX CPU) | TTFA 1064 ms / tot 1064 ms | RTF 0.195 (5.1x RT) | 5.46s audio @ 24 kHz (`if_sara`) |
+| VAD | Silero VAD (ONNX) | **0.12 ms** / frame (32 ms) | **276x RT** | Stateful 16 kHz mono |
+| Wake Word | LiveKit WakeWord (`hey_jarvis` ONNX) | 72.0 ms / 5.8s audio | **80x RT** (<1% CPU) | 7 MB ONNX, standby streaming |
+| ASR | Telegram TinyASR (Rust INT4, live) | finish **98 ms** (stream tot 790 ms) | RTF 0.137 (7.3x RT) | 36 MB `en-es-it-pt.tzf` + EOU nativo |
+| ASR | NVIDIA Parakeet TDT 0.6B v3 (ONNX INT8) | 201 ms (batch) | RTF 0.035 (**28.7x RT**) | ~650 MB ONNX INT8 |
+| Turn Detection | LiveKit Turn Detector (`v0.4.1-intl` INT8) | **16.2 ms** / check | EOU semantico | Qwen2.5-0.5B ONNX INT8 |
+| LLM | Ollama `qwen3:8b` (streaming, `think: false`) | 1ª frase 1079 ms / tot 1583 ms | CPU | Ollama HTTP streaming locale |
+| LLM | Ollama `qwen2.5:3b` (streaming, `think: false`) | 1ª frase **464 ms** / tot 701 ms | CPU | Ollama HTTP streaming locale |
+
+Per riprodurli sulla tua macchina:
+```fish
+uv run benchmark.py --runs 3
 ```
 
 ---
