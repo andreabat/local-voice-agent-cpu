@@ -20,6 +20,7 @@ from .tools import LocalToolbox
 from .tts import KokoroTTSBackend, NeuTTSBackend, TTSBackend
 from .turn_detector import LiveKitTurnDetector
 from .vad import StreamingSileroVAD
+from .wakeword import LiveKitWakeWord, make_wake_chime
 
 
 @dataclass
@@ -45,6 +46,9 @@ class AgentConfig:
     min_speech_ms: int = 250
     input_device: int | str | None = None
     output_device: int | str | None = None
+    wake_word: str | None = None
+    wake_threshold: float = 0.50
+    wake_timeout_s: float = 30.0
 
 
 class FullDuplexVoiceAgent:
@@ -59,6 +63,7 @@ class FullDuplexVoiceAgent:
         self._stop_event = threading.Event()
         self._cancel_response = threading.Event()
         self._speaking_event = threading.Event()
+        self._standby_requested = threading.Event()
 
         self._mic_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=200)
         self._audio_out_queue: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=64)
@@ -118,6 +123,16 @@ class FullDuplexVoiceAgent:
         )
         self.llm.warmup()
         print(f"  [5/5] Ollama ({config.model}) pre-caricato in RAM")
+        self.wake_word: LiveKitWakeWord | None = None
+        if config.wake_word:
+            self.wake_word = LiveKitWakeWord(
+                model_spec=config.wake_word,
+                threshold=config.wake_threshold,
+            )
+            print(
+                f"  [Wake] {self.wake_word.label} pronto "
+                f"(soglia={self.wake_word.threshold:.2f}, timeout={config.wake_timeout_s:.0f}s)"
+            )
         print(f"Tutti i modelli caricati in {time.perf_counter() - t0:.1f} s.\n")
 
     def close(self) -> None:
@@ -194,6 +209,19 @@ class FullDuplexVoiceAgent:
                 self._history.clear()
             self._save_session()
             return "Fatto! Ho azzerato la conversazione, ripartiamo pure da capo."
+
+        if self.wake_word is not None and any(
+            phrase in norm
+            for phrase in (
+                "vai in standby",
+                "torna in standby",
+                "metti in standby",
+                "riposati",
+                "buonanotte",
+            )
+        ):
+            self._standby_requested.set()
+            return "Va bene, torno in standby. Chiamami quando hai bisogno!"
 
         m = re.search(r"(?:cambia\s+(?:la\s+)?voce\s+(?:in|con)|usa\s+(?:la\s+)?voce\s+(?:di\s+)?|passa\s+alla\s+voce\s+(?:di\s+)?)(\w+)", norm)
         if m:
@@ -457,14 +485,27 @@ class FullDuplexVoiceAgent:
 
         print("=== Agente vocale full-duplex attivo ===")
         asr_mode = f"{self.asr.label} (streaming live)" if use_live_asr else self.asr.label
+        wake_mode = self.wake_word.name if self.wake_word else "OFF (sempre attivo)"
         print(
             f"ASR: {asr_mode} | TTS: {self.tts.speaker_label} | LLM: {self.cfg.model} | "
             f"Barge-in: {'ON' if self.cfg.barge_in else 'OFF'} | "
-            f"Turn Detector: {'LiveKit' if self.turn_detector else ('TinyASR EOU' if use_live_asr else 'Solo VAD')}"
+            f"Turn Detector: {'LiveKit' if self.turn_detector else ('TinyASR EOU' if use_live_asr else 'Solo VAD')} | "
+            f"Wake Word: {wake_mode}"
         )
         if self.cfg.barge_in:
             print("Suggerimento: usa le cuffie per evitare che il microfono capti l'audio dell'agente.")
-        print("Parla in italiano... (Ctrl+C per terminare)\n")
+
+        awake = self.wake_word is None
+        last_activity = time.monotonic()
+        wake_chime = make_wake_chime(self.tts.sample_rate) if self.wake_word is not None else None
+        if awake:
+            print("Parla in italiano... (Ctrl+C per terminare)\n")
+        else:
+            assert self.wake_word is not None
+            print(
+                f"[Standby] Pronuncia '{self.wake_word.name.replace('_', ' ')}' per attivare "
+                "(Ctrl+C per terminare)\n"
+            )
 
         try:
             with sd.InputStream(
@@ -481,10 +522,54 @@ class FullDuplexVoiceAgent:
                     except queue.Empty:
                         continue
 
+                    # Modalità standby: consuma solo LiveKit WakeWord ONNX (~0% CPU)
+                    if not awake and self.wake_word is not None:
+                        hit = self.wake_word.process_frame(frame)
+                        if hit is not None:
+                            print(
+                                f"\n[Wake Word] Rilevato '{hit.name}' (score={hit.score:.2f}) — in ascolto!",
+                                flush=True,
+                            )
+                            self._standby_requested.clear()
+                            self.vad.reset()
+                            pre_roll.clear()
+                            if wake_chime is not None:
+                                self._cancel_response.clear()
+                                self._audio_out_queue.put(wake_chime)
+                                self._audio_out_queue.put(None)
+                            awake = True
+                            last_activity = time.monotonic()
+                        continue
+
                     prob = self.vad.speech_prob(frame)
                     agent_busy = self._speaking_event.is_set() or (
                         self._response_thread is not None and self._response_thread.is_alive()
                     )
+
+                    if self.wake_word is not None:
+                        if agent_busy or in_speech:
+                            last_activity = time.monotonic()
+                        elif self._standby_requested.is_set():
+                            self._standby_requested.clear()
+                            awake = False
+                            self.wake_word.reset()
+                            print(
+                                f"\n[Standby] In ascolto per '{self.wake_word.name.replace('_', ' ')}'...\n",
+                                flush=True,
+                            )
+                            continue
+                        elif (
+                            self.cfg.wake_timeout_s > 0
+                            and (time.monotonic() - last_activity) >= self.cfg.wake_timeout_s
+                        ):
+                            awake = False
+                            self.wake_word.reset()
+                            print(
+                                f"\n[Standby] Nessuna attività per {self.cfg.wake_timeout_s:.0f}s — "
+                                f"in ascolto per '{self.wake_word.name.replace('_', ' ')}'...\n",
+                                flush=True,
+                            )
+                            continue
 
                     # Gestione Barge-in mentre l'agente sta parlando/generando
                     if agent_busy:

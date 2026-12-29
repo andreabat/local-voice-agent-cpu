@@ -4,8 +4,23 @@
 
 Progetto locale per testare [`neuphonic/neutts-mini-1`](https://huggingface.co/neuphonic/neutts-mini-1) (discussione HN: [item 51096134](https://news.ycombinator.com/item?id=51096134)) e costruire un **agente vocale full-duplex in italiano interamente su CPU** — sia da **CLI** sia con **Voice Mode Web UI** (nessuna GPU dedicata, zero cloud, zero PyTorch).
 
+![Voice Mode Web UI](docs/voice-mode-ui.png)
+
 ## Architettura della pipeline locale
 
+```mermaid
+flowchart LR
+    MIC["Mic 16 kHz"] --> WW{"LiveKit WakeWord<br/>(ONNX opzionale)"}
+    WW -->|"attivo"| VAD["Silero VAD<br/>(32 ms ONNX)"]
+    VAD -->|"parlato / barge-in"| ASR["Parakeet TDT 0.6B v3<br/>o Telegram TinyASR (live)"]
+    ASR --> EOU["LiveKit Turn Detector<br/>(v0.4.1-intl INT8) / EOU nativo"]
+    EOU -->|"fine turno"| LLM["Ollama Streaming<br/>(qwen3:8b / qwen2.5:3b)"]
+    LLM <--> TOOLS["Tool locali<br/>(ora, meteo, timer, note, Wiki)"]
+    LLM -->|"coda frasi parallela"| TTS["NeuTTS Mini 1 (ggml)<br/>o Kokoro-82M (ONNX)"]
+    TTS -->|"PCM 24 kHz + timestamp parole"| OUT["Speaker (CLI) /<br/>Orb WebSocket + Karaoke (Web UI)"]
+```
+
+- **Wake Word (opzionale)**: [`livekit-wakeword`](https://github.com/livekit/livekit-wakeword) (`v2.2.0` ONNX, modelli built-in `hey_jarvis` / `hey_livekit` + supporto `.onnx` custom, <1% CPU in standby)
 - **VAD + Barge-in**: Silero VAD (ONNX, 32 ms/frame @ 16 kHz)
 - **ASR italiano** (`--asr`):
   - `parakeet` *(default CLI)*: NVIDIA Parakeet TDT 0.6B v3 (ONNX INT8 via `onnx-asr`)
@@ -87,10 +102,26 @@ uv run voice_chat.py --list-devices
 uv run voice_chat.py --input-device 9 --output-device 9
 ```
 
+### Modalità Hands-Free con Wake Word (`livekit-wakeword` ONNX)
+Usa i modelli streaming ONNX ufficiali di [`livekit-wakeword`](https://github.com/livekit/livekit-wakeword) (scaricati automaticamente in `~/.cache/livekit-wakeword/` al primo avvio, ~7 MB, <1% CPU in standby):
+
+```fish
+# Standby finché non pronunci "Hey Jarvis", torna in standby dopo 30s di inattività
+uv run voice_chat.py --asr tinyasr --wake-word hey_jarvis
+
+# Usa "Hey LiveKit" oppure un .onnx custom addestrato con `livekit-wakeword`
+uv run voice_chat.py --asr tinyasr --wake-word hey_livekit --wake-threshold 0.50 --wake-timeout 45
+uv run voice_chat.py --asr tinyasr --wake-word path/to/custom_wakeword.onnx
+
+# Self-test offline con verifica del wake word
+uv run voice_chat.py --asr tinyasr --wake-word hey_jarvis --self-test
+```
+
 ### Comandi vocali istantanei (a 0 ms, senza passare dall'LLM)
 Mentre parli con l'agente puoi dire direttamente:
 - **"Cambia voce in Marco"** / **"Usa la voce di Giulia"** / **"Passa alla voce di <nome>"** → cambia voce al volo (cerca prima in `output/voices/*.mtv`, poi tra le voci stock).
 - **"Dimentica la conversazione"** / **"Resetta la conversazione"** / **"Nuova conversazione"** → azzera la memoria (e il file sessione se attivo).
+- **"Vai in standby"** / **"Riposati"** → torna subito in ascolto wake word (quando `--wake-word` è attivo).
 
 ### Tool locali attivi (via Ollama tool calling)
 - **Data e ora**: *"Che giorno è oggi e che ore sono?"*
@@ -202,20 +233,14 @@ uv run main.py \
 
 ---
 
-## 6. Ricompilazione libreria TinyASR (se necessario)
+## 6. Ricompilazione libreria TinyASR (Linux + Rust/Cargo)
 
-I file runtime di TinyASR vengono caricati da `~/.cache/tinyasr/` (`libtinyasr.so`, `models/en-es-it-pt.tzf`, `models/silero_vad.onnx`, ~39 MB totali). Per ricompilarli da zero su Linux con Rust/Cargo:
+I file runtime di TinyASR vengono caricati da `~/.cache/tinyasr/` (`libtinyasr.so`, `models/en-es-it-pt.tzf`, `models/silero_vad.onnx`, ~39 MB totali). Compilazione e installazione in un solo comando:
 
 ```fish
-git clone --depth 1 https://github.com/dkaraush/tinyasr.git /tmp/tinyasr
-cd /tmp/tinyasr
-cargo rustc --release --features c-api --crate-type cdylib
-mkdir -p ~/.cache/tinyasr/models
-cp target/release/libtinyasr.so ~/.cache/tinyasr/
-gzip -dc models/en-es-it-pt.tzf.gz > ~/.cache/tinyasr/models/en-es-it-pt.tzf
-gzip -dc models/silero_vad.onnx.gz > ~/.cache/tinyasr/models/silero_vad.onnx
-rm -rf /tmp/tinyasr
+./scripts/setup_tinyasr.sh
 ```
 
-## Note
+## Note e Licenza
 - **Telemetria NeuTTS**: disabilitata negli script (`telemetry=False`). Per disabilitarla globalmente: `set -Ux NEUTTS_TELEMETRY 0` (fish) / `export NEUTTS_TELEMETRY=0` (bash).
+- **Licenza**: [MIT](LICENSE) (i pesi dei modelli restano soggetti alle rispettive licenze, es. NeuTTS Open License 1.1).

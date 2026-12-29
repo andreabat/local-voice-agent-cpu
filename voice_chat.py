@@ -16,6 +16,7 @@ from voice_agent.tools import LocalToolbox
 from voice_agent.tts import KokoroTTSBackend, NeuTTSBackend
 from voice_agent.turn_detector import LiveKitTurnDetector
 from voice_agent.vad import StreamingSileroVAD
+from voice_agent.wakeword import LiveKitWakeWord
 
 
 def _resample_linear(audio: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
@@ -114,6 +115,31 @@ def run_self_test(args: argparse.Namespace) -> None:
         if toolbox is not None:
             toolbox.close()
 
+    if args.wake_word:
+        print(f"\n6) Test LiveKit WakeWord ({args.wake_word})...")
+        ww = LiveKitWakeWord(model_spec=args.wake_word, threshold=args.wake_threshold)
+        phrase = ww.name.replace("_", " ")
+        en_tts = NeuTTSBackend(language="en", speaker="oscar", seed=42)
+        try:
+            ww_wav_24k = en_tts.infer(f"{phrase}!")
+        finally:
+            en_tts.close()
+        ww_wav_16k = _resample_linear(ww_wav_24k, 24_000, 16_000)
+        pad = np.zeros(4800, dtype=np.float32)
+        clip = np.concatenate([pad, ww_wav_16k, pad])
+        t0 = time.perf_counter()
+        hit = None
+        for i in range(0, len(clip), 512):
+            h = ww.process_frame(clip[i : i + 512])
+            if h is not None:
+                hit = h
+                break
+        ms = (time.perf_counter() - t0) * 1000
+        if hit is not None:
+            print(f"   WakeWord OK ({ww.label}): rilevato '{hit.name}' (score={hit.score:.3f}) in {ms:.1f} ms")
+        else:
+            print(f"   WakeWord caricato ({ww.label}) e processato in {ms:.1f} ms (score sotto soglia {ww.threshold})")
+
     print("\nSelf-test completato con successo!")
 
 
@@ -138,6 +164,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--input-device", default=None, help="ID o nome dispositivo microfono")
     p.add_argument("--output-device", default=None, help="ID o nome dispositivo speaker")
     p.add_argument("--list-devices", action="store_true", help="Mostra i dispositivi audio ed esce")
+    p.add_argument("--wake-word", default=None, help="Wake word LiveKit ONNX ('hey_jarvis', 'hey_livekit' o percorso .onnx)")
+    p.add_argument("--wake-threshold", type=float, default=0.50, help="Soglia confidenza wake word (default: 0.50)")
+    p.add_argument("--wake-timeout", type=float, default=30.0, help="Secondi di inattività prima di tornare in standby (0 = mai)")
     p.add_argument("--self-test", action="store_true", help="Esegue test end-to-end senza microfono")
     return p
 
@@ -178,6 +207,9 @@ def main() -> None:
         long_silence_ms=args.long_silence_ms,
         input_device=_parse_device(args.input_device),
         output_device=_parse_device(args.output_device),
+        wake_word=args.wake_word,
+        wake_threshold=args.wake_threshold,
+        wake_timeout_s=args.wake_timeout,
     )
     agent = FullDuplexVoiceAgent(cfg)
     agent.run()
