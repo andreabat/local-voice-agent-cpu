@@ -11,6 +11,8 @@ from typing import Any
 
 import httpx
 
+from .mcp_client import MCPToolRegistry
+
 NOTES_PATH = Path("output/notes.json")
 
 _DAYS_IT = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
@@ -132,15 +134,28 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
 class LocalToolbox:
     """Esegue i tool locali richiesti dall'LLM."""
 
-    def __init__(self, on_timer_fire: Callable[[str], None] | None = None) -> None:
+    def __init__(
+        self,
+        on_timer_fire: Callable[[str], None] | None = None,
+        mcp_config: Path | None = None,
+    ) -> None:
         self._on_timer_fire = on_timer_fire
         self._http = httpx.Client(timeout=8.0, headers={"User-Agent": "NeuTTS-VoiceAgent/1.0"})
         self._timers: list[threading.Timer] = []
+        self._mcp: MCPToolRegistry | None = MCPToolRegistry(mcp_config) if mcp_config is not None else None
+
+    def ollama_schemas(self) -> list[dict[str, Any]]:
+        schemas = list(TOOLS_SCHEMA)
+        if self._mcp is not None:
+            schemas.extend(self._mcp.ollama_schemas())
+        return schemas
 
     def close(self) -> None:
         for t in self._timers:
             t.cancel()
         self._timers.clear()
+        if self._mcp is not None:
+            self._mcp.close()
         self._http.close()
 
     def execute(self, name: str, arguments: dict[str, Any] | str) -> str:
@@ -163,6 +178,8 @@ class LocalToolbox:
                 return self._list_notes()
             if name == "search_wikipedia":
                 return self._search_wikipedia(str(arguments.get("topic", "")))
+            if self._mcp is not None and self._mcp.has_tool(name):
+                return self._mcp.execute(name, arguments)
             return f"Tool sconosciuto: {name}"
         except Exception as exc:
             return f"Errore durante l'esecuzione del tool {name}: {exc}"

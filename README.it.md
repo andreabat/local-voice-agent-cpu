@@ -123,12 +123,25 @@ Mentre parli con l'agente puoi dire direttamente:
 - **"Dimentica la conversazione"** / **"Resetta la conversazione"** / **"Nuova conversazione"** → azzera la memoria (e il file sessione se attivo).
 - **"Vai in standby"** / **"Riposati"** → torna subito in ascolto wake word (quando `--wake-word` è attivo).
 
-### Tool locali attivi (via Ollama tool calling)
+### Tool locali + Client MCP (Model Context Protocol)
+Tool locali integrati (via Ollama tool calling):
 - **Data e ora**: *"Che giorno è oggi e che ore sono?"*
 - **Meteo live** (Open-Meteo, senza API key): *"Che tempo fa a Milano?"*
 - **Timer parlati**: *"Metti un timer di 10 secondi per il caffè"* (avvisa a voce allo scadere)
 - **Note vocali** (`output/notes.json`): *"Salva una nota: comprare il latte"* / *"Leggimi le mie note"*
 - **Wikipedia IT**: *"Cerca su Wikipedia chi era Alan Turing"*
+
+**Server MCP stdio esterni (`--mcp-config`)** — collega qualsiasi server MCP locale (Filesystem, Obsidian, Home Assistant, calendario, Fetch, ecc.) copiando [`mcp_servers.example.json`](mcp_servers.example.json) in `mcp_servers.json`:
+```fish
+# CLI con server MCP + auto-switch multilingua (IT/EN/ES/PT)
+uv run voice_chat.py --asr tinyasr --auto-lang --mcp-config mcp_servers.json
+
+# Web UI con server MCP + multilingua automatico + Wake Word
+uv run voice_web.py --auto-lang --mcp-config mcp_servers.json --wake-word hey_jarvis
+```
+
+### Switch multilingua automatico (`--auto-lang`)
+Con `--auto-lang`, l'agente rileva automaticamente **Italiano, Inglese, Spagnolo e Portoghese** (<0.1 ms per turno) sfruttando TinyASR (`en-es-it-pt.tzf`), LiveKit Turn Detector (`v0.4.1-intl`), Ollama e NeuTTS/Kokoro — adattando al volo sia la lingua di risposta sia la voce stock (`giulia` / `amelia` / `carmen` / `beatriz`).
 
 ### Self-test offline (verifica end-to-end senza microfono)
 ```fish

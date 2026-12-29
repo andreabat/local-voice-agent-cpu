@@ -19,3 +19,4 @@ output/
 *.m4a
 .env
 BLOG_POST.md
+mcp_servers.json

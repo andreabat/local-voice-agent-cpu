@@ -99,6 +99,8 @@ def main() -> None:
     p.add_argument("--wake-word", default=None, help="Wake word LiveKit ONNX ('hey_jarvis', 'hey_livekit' o percorso .onnx)")
     p.add_argument("--wake-threshold", type=float, default=0.50, help="Soglia confidenza wake word (default: 0.50)")
     p.add_argument("--wake-timeout", type=float, default=30.0, help="Secondi di inattività prima di tornare in standby (0 = mai)")
+    p.add_argument("--auto-lang", action="store_true", help="Rileva automaticamente la lingua (IT/EN/ES/PT) e adatta risposta e voce")
+    p.add_argument("--mcp-config", type=Path, default=None, help="File JSON server MCP stdio (es. mcp_servers.json)")
     p.add_argument("--no-turn-detector", action="store_true", help="Usa solo EOU nativo / VAD")
     p.add_argument("--no-tools", action="store_true", help="Disabilita tool locali")
     args = p.parse_args()
@@ -130,6 +132,8 @@ def main() -> None:
         wake_word=args.wake_word,
         wake_threshold=args.wake_threshold,
         wake_timeout_s=args.wake_timeout,
+        auto_language=args.auto_lang,
+        mcp_config=args.mcp_config,
     )
     app = create_app(cfg)
 

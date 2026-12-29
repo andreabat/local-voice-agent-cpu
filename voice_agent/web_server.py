@@ -19,6 +19,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 
 from .asr import ASRBackend, ItalianASR, TinyASRBackend, TinyASRStreamSession
+from .language import LANGUAGE_LABELS, detect_language
 from .llm import OllamaChat
 from .tools import LocalToolbox
 from .tts import KokoroTTSBackend, NeuTTSBackend, TTSBackend
@@ -50,6 +51,8 @@ class WebAgentConfig:
     wake_word: str | None = None
     wake_threshold: float = 0.50
     wake_timeout_s: float = 30.0
+    auto_language: bool = False
+    mcp_config: Path | None = None
 
 
 class SharedVoiceRuntime:
@@ -93,7 +96,9 @@ class SharedVoiceRuntime:
         print(f"  [4/5] TTS {self.tts.speaker_label} pronto")
 
         self.toolbox = (
-            LocalToolbox(on_timer_fire=self._handle_timer_fire) if cfg.enable_tools else None
+            LocalToolbox(on_timer_fire=self._handle_timer_fire, mcp_config=cfg.mcp_config)
+            if cfg.enable_tools
+            else None
         )
         self.llm = OllamaChat(
             model=cfg.model,
@@ -168,6 +173,7 @@ class WebVoiceSession:
         self._standby_requested = threading.Event()
         self._awake = self.rt.wake_word is None
         self._last_activity = time.monotonic()
+        self._current_language = self.rt.cfg.language
         self._history: list[dict[str, Any]] = []
         self._history_lock = threading.Lock()
         self._resp_thread: threading.Thread | None = None
@@ -347,6 +353,16 @@ class WebVoiceSession:
             self._speak_direct(local_reply)
             return
 
+        if self.rt.cfg.auto_language:
+            detected = detect_language(user_text, fallback=self._current_language)
+            if detected != self._current_language:
+                self._current_language = detected
+                switched = self.rt.tts.set_language(detected)
+                label = LANGUAGE_LABELS.get(detected, detected)
+                self._emit_json({"type": "info", "message": f"Lingua rilevata: {label} ({detected})"})
+                if switched:
+                    self._emit_json({"type": "config_updated", "voice": switched})
+
         with self._history_lock:
             self._history.append({"role": "user", "content": user_text})
             history_snapshot = list(self._history[-12:])
@@ -370,6 +386,7 @@ class WebVoiceSession:
                     cancel_event=self._cancel,
                     tool_trace_out=tool_trace,
                     on_tool_event=_on_tool,
+                    language=self._current_language if self.rt.cfg.auto_language else None,
                 ):
                     if self._cancel.is_set() or self._stop.is_set():
                         break

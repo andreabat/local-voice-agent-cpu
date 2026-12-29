@@ -10,7 +10,8 @@ from typing import Any
 
 import httpx
 
-from .tools import TOOLS_SCHEMA, LocalToolbox
+from .language import system_prompt_for_language
+from .tools import LocalToolbox
 
 DEFAULT_SYSTEM_PROMPT = (
     "Sei un assistente vocale italiano caldo, empatico, brillante e spontaneo. "
@@ -33,7 +34,11 @@ def _clean_for_tts(text: str) -> str:
     text = _THINK_TAG_RE.sub("", text)
     text = text.replace("*", "").replace("#", "").replace("`", "").replace("_", " ")
     text = "".join(
-        ch for ch in text if ch.isalnum() or ch.isspace() or ch in ".,!?;:'\"-()àèéìòùÀÈÉÌÒÙ"
+        ch
+        for ch in text
+        if ch.isalnum()
+        or ch.isspace()
+        or ch in ".,!?;:'\"-()àèéìòùÀÈÉÌÒÙáíóúÁÍÓÚñÑçÇãõÃÕâêôÂÊÔüÜ¿¡"
     )
     return re.sub(r"\s+", " ", text).strip()
 
@@ -82,6 +87,7 @@ class OllamaChat:
         cancel_event: threading.Event | None = None,
         tool_trace_out: list[dict[str, Any]] | None = None,
         on_tool_event: Callable[[str, dict[str, Any], str], None] | None = None,
+        language: str | None = None,
     ) -> Generator[str, None, None]:
         """Streamma i token da Ollama (eseguendo eventuali tool call) e fa yield di ogni frase completa.
 
@@ -89,8 +95,13 @@ class OllamaChat:
         così il chiamante può conservarli nella cronologia (evitando che l'LLM smetta di chiamare
         i tool nei turni successivi per in-context imitation).
         """
+        sys_prompt = (
+            system_prompt_for_language(language, base_prompt=self.system_prompt)
+            if language
+            else self.system_prompt
+        )
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": self.system_prompt},
+            {"role": "system", "content": sys_prompt},
             *history,
         ]
 
@@ -112,7 +123,7 @@ class OllamaChat:
                 },
             }
             if self.toolbox is not None:
-                payload["tools"] = TOOLS_SCHEMA
+                payload["tools"] = self.toolbox.ollama_schemas()
 
             buffer = ""
             pending_short = ""

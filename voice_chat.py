@@ -154,6 +154,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--voice-file", type=Path, default=None, help="File voce personalizzato (.mtv o .wav, solo NeuTTS)")
     p.add_argument("--voice-transcript", default=None, help="Trascrizione della voce (opzionale se esiste il .json)")
     p.add_argument("--lang", default="it", help="Lingua (default: it)")
+    p.add_argument("--auto-lang", action="store_true", help="Rileva automaticamente la lingua (IT/EN/ES/PT) e adatta risposta e voce")
+    p.add_argument("--mcp-config", type=Path, default=None, help="File JSON server MCP stdio (es. mcp_servers.json)")
     p.add_argument("--no-turn-detector", action="store_true", help="Disabilita LiveKit Turn Detector (solo VAD)")
     p.add_argument("--no-tools", action="store_true", help="Disabilita tool calling locale (ora, meteo, timer, note, wikipedia)")
     p.add_argument("--session", default=None, help="Nome sessione per salvare/riprendere la cronologia (output/sessions/<nome>.json)")
@@ -210,6 +212,8 @@ def main() -> None:
         wake_word=args.wake_word,
         wake_threshold=args.wake_threshold,
         wake_timeout_s=args.wake_timeout,
+        auto_language=args.auto_lang,
+        mcp_config=args.mcp_config,
     )
     agent = FullDuplexVoiceAgent(cfg)
     agent.run()

@@ -15,6 +15,7 @@ import numpy as np
 import sounddevice as sd
 
 from .asr import ASRBackend, ItalianASR, TinyASRBackend, TinyASRStreamSession
+from .language import LANGUAGE_LABELS, detect_language
 from .llm import OllamaChat
 from .tools import LocalToolbox
 from .tts import KokoroTTSBackend, NeuTTSBackend, TTSBackend
@@ -49,6 +50,8 @@ class AgentConfig:
     wake_word: str | None = None
     wake_threshold: float = 0.50
     wake_timeout_s: float = 30.0
+    auto_language: bool = False
+    mcp_config: Path | None = None
 
 
 class FullDuplexVoiceAgent:
@@ -64,6 +67,7 @@ class FullDuplexVoiceAgent:
         self._cancel_response = threading.Event()
         self._speaking_event = threading.Event()
         self._standby_requested = threading.Event()
+        self._current_language = config.language
 
         self._mic_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=200)
         self._audio_out_queue: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=64)
@@ -114,7 +118,9 @@ class FullDuplexVoiceAgent:
         self.tts.warmup()
         print(f"  [4/5] TTS {self.tts.speaker_label} pronto")
         self.toolbox = (
-            LocalToolbox(on_timer_fire=self._speak_notification) if config.enable_tools else None
+            LocalToolbox(on_timer_fire=self._speak_notification, mcp_config=config.mcp_config)
+            if config.enable_tools
+            else None
         )
         self.llm = OllamaChat(
             model=config.model,
@@ -309,6 +315,16 @@ class FullDuplexVoiceAgent:
                     self._audio_out_queue.put(None)
             return
 
+        # Auto-switch multilingua (IT / EN / ES / PT)
+        if self.cfg.auto_language:
+            detected = detect_language(user_text, fallback=self._current_language)
+            if detected != self._current_language:
+                self._current_language = detected
+                switched_voice = self.tts.set_language(detected)
+                label = LANGUAGE_LABELS.get(detected, detected)
+                extra = f" -> voce {switched_voice}" if switched_voice else ""
+                print(f"  [Lingua] Switch automatico: {label} ({detected}){extra}", flush=True)
+
         with self._history_lock:
             self._history.append({"role": "user", "content": user_text})
             history_snapshot = list(self._history[-12:])
@@ -329,6 +345,7 @@ class FullDuplexVoiceAgent:
                     history_snapshot,
                     cancel_event=self._cancel_response,
                     tool_trace_out=tool_trace,
+                    language=self._current_language if self.cfg.auto_language else None,
                 ):
                     if self._cancel_response.is_set() or self._stop_event.is_set():
                         break

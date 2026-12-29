@@ -14,6 +14,8 @@ import numpy as np
 from kokoro_onnx import Kokoro
 from neutts import NeuTTSMini
 
+from .language import KOKORO_DEFAULT_SPEAKERS, NEUTTS_DEFAULT_SPEAKERS
+
 KOKORO_RELEASE_BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1"
 KOKORO_CACHE_DIR = Path.home() / ".cache" / "kokoro-onnx"
 KOKORO_IT_DEFAULT_MAP = {
@@ -40,6 +42,7 @@ class TTSBackend(Protocol):
         self, text: str
     ) -> Generator[tuple[np.ndarray, list[WordTiming]], None, None]: ...
     def switch_voice(self, voice_name: str, voices_dir: Path = Path("output/voices")) -> str | None: ...
+    def set_language(self, language: str, auto_switch_stock_voice: bool = True) -> str | None: ...
     def close(self) -> None: ...
 
 
@@ -110,6 +113,17 @@ class NeuTTSBackend:
             self.speaker = clean
             self.speaker_label = f"neutts:{clean}"
             return clean
+        return None
+
+    def set_language(self, language: str, auto_switch_stock_voice: bool = True) -> str | None:
+        """Aggiorna la lingua di sintesi; se si usa una voce stock, cambia speaker di default."""
+        self.language = language
+        if auto_switch_stock_voice and not self.speaker.startswith("custom_"):
+            target = NEUTTS_DEFAULT_SPEAKERS.get(language)
+            if target and target in NeuTTSMini.SPEAKERS and target != self.speaker:
+                self.speaker = target
+                self.speaker_label = f"neutts:{target}"
+                return target
         return None
 
     def warmup(self) -> None:
@@ -219,6 +233,16 @@ class KokoroTTSBackend:
             self.speaker = mapped
             self.speaker_label = f"kokoro:{mapped}"
             return mapped
+        return None
+
+    def set_language(self, language: str, auto_switch_stock_voice: bool = True) -> str | None:
+        self.language = language
+        if auto_switch_stock_voice:
+            target = KOKORO_DEFAULT_SPEAKERS.get(language)
+            if target and target != self.speaker and target in getattr(self._kokoro, "voices", {}):
+                self.speaker = target
+                self.speaker_label = f"kokoro:{target}"
+                return target
         return None
 
     def close(self) -> None:
