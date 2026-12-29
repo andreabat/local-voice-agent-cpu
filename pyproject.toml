@@ -1,0 +1,15 @@
+[project]
+name = "neutts-test"
+version = "0.1.0"
+description = "Progetto di test locale per neuphonic/neutts-mini-1"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.170.3",
+    "httpx>=0.29.0",
+    "kokoro-onnx>=0.7.0",
+    "neutts>=2.0.1",
+    "onnx-asr[cpu,hub]>=0.13.0",
+    "sounddevice>=0.5.6",
+    "tokenizers>=1.0.1",
+    "uvicorn[standard]>=0.58.0",
+]

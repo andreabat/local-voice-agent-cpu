@@ -1,0 +1,21 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Generated audio / cloned voices / local drafts
+output/
+*.wav
+*.mtv
+*.mp3
+*.flac
+*.ogg
+*.m4a
+.env
+BLOG_POST.md
