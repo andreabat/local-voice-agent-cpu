@@ -1,154 +1,166 @@
-# NeuTTS Mini 1 & Agente Vocale Full-Duplex (100% CPU)
+> **English** | [Italiano](README.it.md)
 
-Progetto locale per testare [`neuphonic/neutts-mini-1`](https://huggingface.co/neuphonic/neutts-mini-1) (discussione HN: [item 51096134](https://news.ycombinator.com/item?id=51096134)) e costruire un **agente vocale full-duplex in italiano interamente su CPU** (nessuna GPU dedicata, zero cloud, zero PyTorch).
+# Local Full-Duplex Voice Agent (100% CPU)
 
-## Architettura della pipeline locale
+A local project built around [`neuphonic/neutts-mini-1`](https://huggingface.co/neuphonic/neutts-mini-1) (HN thread: [item 51096134](https://news.ycombinator.com/item?id=51096134)) that implements a **100% CPU local full-duplex voice agent** (Italian / multilingual) with both a **CLI** and a **Voice Mode Web UI** — no dedicated GPU, no cloud APIs, and no PyTorch required.
+
+## Local Pipeline Architecture
 
 - **VAD + Barge-in**: Silero VAD (ONNX, 32 ms/frame @ 16 kHz)
-- **ASR italiano** (`--asr`):
-  - `parakeet` *(default)*: NVIDIA Parakeet TDT 0.6B v3 (ONNX INT8 via `onnx-asr`)
-  - `tinyasr`: [Telegram TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) (`libtinyasr.so` Rust INT4, 36 MB `en-es-it-pt.tzf`, **streaming live parola-per-parola** + EOU nativo)
-- **Turn Detection semantico**: [`livekit/turn-detector`](https://huggingface.co/livekit/turn-detector) (`v0.4.1-intl`, ONNX INT8) oppure EOU nativo di TinyASR (`--no-turn-detector`)
-- **LLM**: Ollama locale in streaming parallelo (`think: false`, `keep_alive: 15m`, default `qwen3:8b`, alternativa veloce `qwen2.5:3b`) + **tool calling locale**
-- **TTS** (`--tts`):
-  - `neutts` *(default)*: `NeuTTSMini.infer_stream` (`ggml` CPU, 24 kHz, voci stock `giulia`/`marco` + voice cloning `.mtv`)
-  - `kokoro`: Kokoro-82M (ONNX CPU, voci italiane `if_sara`/`im_nicola`)
+- **Speech-to-Text (`--asr`)**:
+  - `parakeet` *(CLI default)*: NVIDIA Parakeet TDT 0.6B v3 (ONNX INT8 via `onnx-asr`)
+  - `tinyasr` *(Web UI default)*: [Telegram TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) (`libtinyasr.so` Rust INT4, 36 MB `en-es-it-pt.tzf`, **live word-by-word streaming** + native EOU)
+- **Semantic Turn Detection**: [`livekit/turn-detector`](https://huggingface.co/livekit/turn-detector) (`v0.4.1-intl`, ONNX INT8) or TinyASR's native EOU (`--no-turn-detector`)
+- **LLM**: Local Ollama with parallel streaming (`think: false`, `keep_alive: 15m`, default `qwen3:8b`, fast alternative `qwen2.5:3b`) + **local tool calling**
+- **Text-to-Speech (`--tts`)**:
+  - `neutts` *(default)*: `NeuTTSMini.infer_stream` / `infer_stream_with_words` (`ggml` CPU, 24 kHz, built-in voices `giulia`/`marco` + `.mtv` voice cloning)
+  - `kokoro`: Kokoro-82M (ONNX CPU, Italian voices `if_sara`/`im_nicola`)
 
 ---
 
-## 1. Prerequisiti (Hugging Face gated model)
+## 1. Prerequisites
 
-Il modello `neuphonic/neutts-mini-1` è **gated** su Hugging Face:
+### Install Python dependencies
+This project uses [`uv`](https://docs.astral.sh/uv/) (Python 3.14) and [Ollama](https://ollama.com/) (`qwen3:8b` or `qwen2.5:3b`):
 
-1. Accetta la licenza su https://huggingface.co/neuphonic/neutts-mini-1 (*NeuTTS Open License 1.1*).
-2. Autenticati in locale:
-   ```fish
-   uv run hf auth login
-   ```
-   *(In alternativa esporta `HF_TOKEN=hf_...`)*
-
----
-
-## 2. Agente vocale full-duplex (`voice_chat.py`)
-
-### Avvio rapido
-```fish
-# Configurazione standard (Parakeet + LiveKit EOU + Ollama qwen3:8b + NeuTTS giulia)
-uv run voice_chat.py
-
-# Stack ultra-reattivo con TinyASR streaming live + voce clonata
-uv run voice_chat.py --asr tinyasr --voice-file output/voices/valentina.mtv
-
-# Modalità ultra-leggera (~120 MB speech): TinyASR streaming + EOU nativo (senza LiveKit)
-uv run voice_chat.py --asr tinyasr --no-turn-detector --voice-file output/voices/valentina.mtv
+```bash
+uv sync
+ollama pull qwen3:8b
 ```
 
-### Scelta ASR, TTS, LLM e Voce
-```fish
-# Cambiare motore ASR (parakeet | tinyasr)
+### Accept the gated Hugging Face model
+`neuphonic/neutts-mini-1` is **gated** on Hugging Face:
+
+1. Accept the license at https://huggingface.co/neuphonic/neutts-mini-1 (*NeuTTS Open License 1.1*).
+2. Authenticate locally:
+   ```bash
+   uv run hf auth login
+   ```
+   *(Alternatively, export `HF_TOKEN=hf_...`)*
+
+---
+
+## 2. Full-Duplex CLI Voice Agent (`voice_chat.py`)
+
+### Quick start
+```bash
+# Standard stack (Parakeet + LiveKit EOU + Ollama qwen3:8b + NeuTTS giulia)
+uv run voice_chat.py
+
+# Ultra-responsive stack with TinyASR live streaming + cloned voice
+uv run voice_chat.py --asr tinyasr --voice-file output/voices/my_voice.mtv
+
+# Ultra-lightweight mode (~120 MB speech stack): TinyASR live streaming + native EOU (no LiveKit)
+uv run voice_chat.py --asr tinyasr --no-turn-detector --voice-file output/voices/my_voice.mtv
+```
+
+### Choosing ASR, TTS, LLM, and Voice
+```bash
+# Switch ASR backend (parakeet | tinyasr)
 uv run voice_chat.py --asr tinyasr
 uv run voice_chat.py --asr parakeet
 
-# Cambiare modello Ollama (es. qwen2.5:3b per latenza minore)
+# Switch Ollama model (e.g. qwen2.5:3b for lower latency)
 uv run voice_chat.py --model qwen2.5:3b
 uv run voice_chat.py --model qwen3:8b
 
-# Usare una voce personalizzata (.mtv generato con record_voice.py)
-uv run voice_chat.py --voice-file output/voices/valentina.mtv
-uv run voice_chat.py --voice-file output/voices/claudio.mtv
-uv run voice_chat.py --voice-file output/voices/azzurra.mtv
+# Use a custom cloned voice (.mtv created with record_voice.py)
+uv run voice_chat.py --voice-file output/voices/my_voice.mtv
 
-# Confronto con Kokoro-82M (ONNX CPU, voci italiane if_sara / im_nicola)
+# Compare with Kokoro-82M (ONNX CPU, Italian voices if_sara / im_nicola)
 uv run voice_chat.py --tts kokoro
 uv run voice_chat.py --tts kokoro --speaker im_nicola --speed 1.05
 ```
 
-### Sessioni, Audio, Barge-in e Tool
-```fish
-# Salvare/riprendere la cronologia conversazionale in output/sessions/<nome>.json
-uv run voice_chat.py --asr tinyasr --voice-file output/voices/valentina.mtv --session casa
+### Sessions, Audio, Barge-in, and Tools
+```bash
+# Persist/resume conversation history in output/sessions/<name>.json
+uv run voice_chat.py --asr tinyasr --voice-file output/voices/my_voice.mtv --session home
 
-# Test senza cuffie (disabilita barge-in per evitare eco dagli speaker)
+# Speaker-only test without headphones (disables barge-in to avoid speaker echo)
 uv run voice_chat.py --speaker marco --no-barge-in
 
-# Disabilitare i tool locali o regolare le soglie VAD/silenzio
+# Disable local tools or tune VAD/silence thresholds
 uv run voice_chat.py --no-tools
 uv run voice_chat.py --vad-threshold 0.55 --short-silence-ms 350 --long-silence-ms 1600
 
-# Elencare e selezionare dispositivi audio
+# List and select audio devices
 uv run voice_chat.py --list-devices
 uv run voice_chat.py --input-device 9 --output-device 9
 ```
 
-### Comandi vocali istantanei (a 0 ms, senza passare dall'LLM)
-Mentre parli con l'agente puoi dire direttamente:
-- **"Cambia voce in Claudio"** / **"Usa la voce di Valentina"** / **"Passa alla voce di Giulia"** → cambia voce al volo (cerca prima in `output/voices/*.mtv`, poi tra le voci stock).
-- **"Dimentica la conversazione"** / **"Resetta la conversazione"** / **"Nuova conversazione"** → azzera la memoria (e il file sessione se attivo).
+### Instant Local Voice Commands (0 ms, bypasses the LLM)
+While talking to the agent (Italian):
+- **"Cambia voce in Marco"** / **"Usa la voce di Giulia"** / **"Passa alla voce di <name>"** → hot-swaps the voice on the fly (searches `output/voices/*.mtv` first, then built-in speakers).
+- **"Dimentica la conversazione"** / **"Resetta la conversazione"** / **"Nuova conversazione"** → clears conversation memory (and the active session file).
 
-### Tool locali attivi (via Ollama tool calling)
-- **Data e ora**: *"Che giorno è oggi e che ore sono?"*
-- **Meteo live** (Open-Meteo, senza API key): *"Che tempo fa a Milano?"*
-- **Timer parlati**: *"Metti un timer di 10 secondi per il caffè"* (avvisa a voce allo scadere)
-- **Note vocali** (`output/notes.json`): *"Salva una nota: comprare il latte"* / *"Leggimi le mie note"*
+### Built-in Local Tools (via Ollama tool calling)
+- **Date & time**: *"Che giorno è oggi e che ore sono?"*
+- **Live weather** (Open-Meteo, no API key): *"Che tempo fa a Milano?"*
+- **Spoken timers**: *"Metti un timer di 10 secondi per il caffè"* (speaks an alert when it expires)
+- **Voice notes** (`output/notes.json`): *"Salva una nota: comprare il latte"* / *"Leggimi le mie note"*
 - **Wikipedia IT**: *"Cerca su Wikipedia chi era Alan Turing"*
 
-### Self-test offline (verifica end-to-end senza microfono)
-```fish
-# Self-test con Parakeet + NeuTTS + LiveKit + Ollama + Tools
+### Offline Self-Test (end-to-end verification without a microphone)
+```bash
+# Self-test with Parakeet + NeuTTS + LiveKit + Ollama + Tools
 uv run voice_chat.py --self-test
 
-# Self-test con TinyASR streaming live
+# Self-test with TinyASR live streaming
 uv run voice_chat.py --asr tinyasr --self-test
 
-# Self-test con Kokoro-82M
+# Self-test with Kokoro-82M
 uv run voice_chat.py --tts kokoro --self-test
 ```
 
 ---
 
-## 2b. Interfaccia Web locale stile "Voice Mode" (`voice_web.py`)
+## 3. Local "Voice Mode" Web UI (`voice_web.py`)
 
-Web-app locale (`FastAPI` + WebSocket audio full-duplex) con:
-- **Orb animata 60 FPS** reattiva al volume del microfono e della voce dell'agente
-- **Sottotitoli karaoke parola-per-parola** sincronizzati con `NeuTTSMini.infer_stream_with_words()`
-- **Trascrizione live** di TinyASR mentre parli
-- **Echo Cancellation WebRTC del browser** (funziona bene anche senza cuffie!)
-- Selettore **Voce** (`.mtv` + stock), **Modello Ollama**, log live dei **Tool** e invio testuale
+A local web app (`FastAPI` + full-duplex audio WebSocket) featuring:
+- **60 FPS animated Canvas orb** reacting live to both microphone and assistant audio levels
+- **Frame-accurate word-by-word karaoke captions** synced with `NeuTTSMini.infer_stream_with_words()`
+- **Live TinyASR partial transcripts** while you speak
+- **Browser WebRTC Echo Cancellation (AEC)** — works smoothly even without headphones
+- **Voice selector** (`.mtv` + built-in), **Ollama model picker**, live **Tool execution badges**, and text input fallback
 
-```fish
-# Avvia la Web UI (default: TinyASR live + NeuTTS + http://127.0.0.1:8080)
-uv run voice_web.py --voice-file output/voices/valentina.mtv
+```bash
+# Start the Web UI (default: TinyASR live + NeuTTS @ http://127.0.0.1:8080)
+uv run voice_web.py
 
-# Modalità ultra-leggera (TinyASR EOU nativo, senza LiveKit)
-uv run voice_web.py --no-turn-detector --voice-file output/voices/valentina.mtv --port 8080
+# With a custom cloned voice
+uv run voice_web.py --voice-file output/voices/my_voice.mtv
+
+# Ultra-lightweight mode (TinyASR native EOU, without LiveKit)
+uv run voice_web.py --no-turn-detector --voice-file output/voices/my_voice.mtv --port 8080
 ```
 
 ---
 
-## 3. Creazione e importazione voci `.mtv` (`record_voice.py`)
+## 4. Creating & Importing `.mtv` Voices (`record_voice.py`)
 
-Le voci stock italiane di NeuTTS (`giulia`, `marco`) sono clip corte (~3s) da FLEURS. Per una voce più calda ed espressiva, crea un `.mtv` da una registrazione pulita di **6–10 secondi**:
+NeuTTS's built-in Italian voices (`giulia`, `marco`) are short (~3 s) FLEURS clips. For a warmer, more expressive voice, encode an `.mtv` file from a clean **6–10 second** recording *(note: no custom voice files are bundled in this repository)*:
 
-### Registrare dal microfono (trascrizione automatica con Parakeet)
-```fish
-uv run record_voice.py --name espressiva --seconds 6.5
+### Record from microphone (auto-transcribed with Parakeet)
+```bash
+uv run record_voice.py --name expressive --seconds 6.5
 ```
 
-### Creare da un file audio esistente (WAV/FLAC)
-```fish
-# Con trascrizione automatica
-uv run record_voice.py --name mia_voce --from-file path/to/clip.wav
+### Import from an existing audio file (WAV/FLAC)
+```bash
+# With automatic transcription
+uv run record_voice.py --name my_voice --from-file path/to/clip.wav
 
-# Con trascrizione esatta fornita (fish shell)
+# With an exact transcript provided (fish shell)
 uv run record_voice.py \
-    --name mia_voce \
-    --from-file path/to/voices/mia_voce.wav \
-    --transcript (string collect < path/to/voices/mia_voce.txt)
+    --name my_voice \
+    --from-file path/to/voices/my_voice.wav \
+    --transcript (string collect < path/to/voices/my_voice.txt)
 ```
 
-### Batch import di più voci (fish shell)
+### Batch import multiple voices (fish shell)
 ```fish
-for v in voce1 voce2 voce3
+for v in voice1 voice2 voice3
     set -l txt (string collect < "path/to/voices/$v.txt")
     uv run record_voice.py \
         --name $v \
@@ -160,43 +172,43 @@ end
 
 ---
 
-## 4. Test standalone di NeuTTS Mini 1 (`main.py` e `examples/`)
+## 5. Standalone NeuTTS Mini 1 Tests (`main.py` & `examples/`)
 
-```fish
-# Elenco voci built-in (22 voci in 9 lingue, senza scaricare il modello)
+```bash
+# List built-in voices (22 voices across 9 languages, without downloading the model)
 uv run main.py --list-speakers
 
-# Smoke test IT/EN (genera 3 WAV in output/ con misura RTF)
+# IT/EN smoke test (generates 3 WAVs in output/ with RTF measurements)
 uv run main.py
 
-# Sintesi personalizzata
-uv run main.py --lang it --speaker giulia --text "Ciao, questo audio è generato in locale!" --out output/prova.wav
+# Custom synthesis
+uv run main.py --lang it --speaker giulia --text "Ciao, questo audio è generato in locale!" --out output/test.wav
 
-# Streaming + timestamp parola per parola (misura TTFA)
+# Streaming + word-level timestamps (measures TTFA)
 uv run main.py --stream --words --lang it --speaker marco --text "Uno, due, tre: test di streaming locale con timestamp."
 
-# Voice cloning diretto da CLI
+# Direct voice cloning from CLI
 uv run main.py \
-    --clone path/to/voce.wav \
-    --transcript "Trascrizione esatta delle parole dette nell'audio." \
+    --clone path/to/voice.wav \
+    --transcript "Exact transcript of the words spoken in the audio." \
     --clone-lang it \
-    --save-voice output/mia_voce.mtv \
-    --text "Frase generata con la voce clonata." \
-    --out output/clonata.wav
+    --save-voice output/my_voice.mtv \
+    --text "Sentence generated with the cloned voice." \
+    --out output/cloned.wav
 ```
 
-### Script di esempio in `examples/`
-- `uv run examples/01_basic_it_en.py` — Sintesi base IT/EN con `warmup()` e calcolo RTF
-- `uv run examples/02_stream_and_words.py` — Streaming con misura TTFA e timestamp parole
-- `uv run examples/03_voice_cloning.py <audio.wav> "<trascrizione>" [lingua]` — Clonazione voce e salvataggio `.mtv`
+### Example scripts in `examples/`
+- `uv run examples/01_basic_it_en.py` — Basic IT/EN synthesis with `warmup()` and RTF measurement
+- `uv run examples/02_stream_and_words.py` — Streaming with TTFA measurement and word timestamps
+- `uv run examples/03_voice_cloning.py <audio.wav> "<transcript>" [lang]` — Voice cloning and `.mtv` export
 
 ---
 
-## 5. Ricompilazione libreria TinyASR (se necessario)
+## 6. Building the TinyASR Shared Library (Linux + Rust/Cargo)
 
-I file runtime di TinyASR sono già installati in `~/.cache/tinyasr/` (`libtinyasr.so`, `models/en-es-it-pt.tzf`, `models/silero_vad.onnx`, ~39 MB totali). Per ricompilarli da zero su un'altra macchina Linux con Rust/Cargo:
+TinyASR runtime files are loaded from `~/.cache/tinyasr/` (`libtinyasr.so`, `models/en-es-it-pt.tzf`, `models/silero_vad.onnx`, ~39 MB total). To build and install them from source on Linux:
 
-```fish
+```bash
 git clone --depth 1 https://github.com/dkaraush/tinyasr.git /tmp/tinyasr
 cd /tmp/tinyasr
 cargo rustc --release --features c-api --crate-type cdylib
@@ -207,6 +219,5 @@ gzip -dc models/silero_vad.onnx.gz > ~/.cache/tinyasr/models/silero_vad.onnx
 rm -rf /tmp/tinyasr
 ```
 
-## Note
-- **Telemetria NeuTTS**: disabilitata negli script (`telemetry=False`). Per disabilitarla globalmente: `set -Ux NEUTTS_TELEMETRY 0` (fish) / `export NEUTTS_TELEMETRY=0` (bash).
-- **Articolo del progetto**: vedi [BLOG_POST.md](BLOG_POST.md).
+## Notes
+- **NeuTTS telemetry**: disabled in all scripts (`telemetry=False`). To disable globally: `set -Ux NEUTTS_TELEMETRY 0` (fish) / `export NEUTTS_TELEMETRY=0` (bash).
