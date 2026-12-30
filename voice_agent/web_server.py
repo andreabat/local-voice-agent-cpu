@@ -482,7 +482,17 @@ class WebVoiceSession:
         if not self._awake and self.rt.wake_word is not None:
             hit = self.rt.wake_word.process_frame(frame)
             if hit is not None:
+                print(
+                    f"[Wake Word] Rilevato '{hit.name}' (score={hit.score:.2f}) — sessione attiva!",
+                    flush=True,
+                )
                 self.set_standby(False, hit=hit)
+            elif getattr(self.rt.wake_word, "last_score", 0.0) >= 0.20:
+                print(
+                    f"[Wake Word] score={self.rt.wake_word.last_score:.2f} "
+                    f"(soglia={self.rt.wake_word.threshold:.2f})",
+                    flush=True,
+                )
             return
 
         prob = self.rt.vad.speech_prob(frame)

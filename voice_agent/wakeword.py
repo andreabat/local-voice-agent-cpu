@@ -98,6 +98,7 @@ class LiveKitWakeWord:
         """Elabora un frame audio (qualsiasi lunghezza @ 16 kHz) e ritorna WakeWordHit se attivato."""
         scores = self._model.predict(frame_16k)
         score = float(scores.get(self.name, 0.0))
+        self.last_score = score
         if score >= self.threshold:
             now = time.monotonic()
             if now - self._last_trigger >= self.debounce_s:

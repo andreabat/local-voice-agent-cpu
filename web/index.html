@@ -713,7 +713,11 @@
             const outLen = Math.floor(merged.length / ratio);
             const pcm16 = new Int16Array(outLen);
             for (let i = 0; i < outLen; i++) {
-              const s = Math.max(-1, Math.min(1, merged[Math.floor(i * ratio)]));
+              const start = Math.floor(i * ratio);
+              const end = Math.min(merged.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+              let acc = 0;
+              for (let j = start; j < end; j++) acc += merged[j];
+              const s = Math.max(-1, Math.min(1, acc / (end - start)));
               pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
             }
             this.port.postMessage({ rms, pcm: pcm16.buffer }, [pcm16.buffer]);
@@ -786,7 +790,11 @@
           micLevel = Math.min(1, ev.data.rms * 5.0);
           ws.send(ev.data.pcm);
         };
+        const silentGain = audioCtx.createGain();
+        silentGain.gain.value = 0;
         micSource.connect(micNode);
+        micNode.connect(silentGain);
+        silentGain.connect(audioCtx.destination);
       } else {
         micNode = audioCtx.createScriptProcessor(2048, 1, 1);
         micNode.onaudioprocess = (e) => {
@@ -834,7 +842,11 @@
         }
         recNode = new AudioWorkletNode(audioCtx, "mic-pcm-worklet");
         recNode.port.onmessage = (ev) => chunks.push(new Int16Array(ev.data.pcm));
+        const recSilent = audioCtx.createGain();
+        recSilent.gain.value = 0;
         src.connect(recNode);
+        recNode.connect(recSilent);
+        recSilent.connect(audioCtx.destination);
       } else {
         recNode = audioCtx.createScriptProcessor(2048, 1, 1);
         recNode.onaudioprocess = (e) => {
@@ -947,7 +959,7 @@
       let energy = 0.08;
       if (agentState === "standby") {
         rgb = [139, 92, 246];
-        energy = 0.06 + Math.sin(phase * 1.1) * 0.03;
+        energy = 0.06 + Math.sin(phase * 1.1) * 0.03 + micLevel * 0.35;
       } else if (agentState === "listening") {
         rgb = [245, 166, 35];
         energy = 0.16 + micLevel * 0.85;
