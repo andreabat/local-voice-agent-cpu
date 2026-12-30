@@ -26,6 +26,21 @@ def _detect_lan_ip() -> str:
         return "127.0.0.1"
 
 
+def _find_available_port(host: str, preferred_port: int, max_tries: int = 20) -> int:
+    """Verifica se `preferred_port` è libera su `host`; altrimenti cerca la prima porta libera."""
+    for port in range(preferred_port, preferred_port + max_tries):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind((host, port))
+                return port
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
+
+
 def _ensure_local_tls_cert(lan_ip: str) -> tuple[Path, Path]:
     """Genera (o riusa) un certificato TLS locale con SAN per localhost + IP LAN."""
     CERT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -110,6 +125,9 @@ def main() -> None:
 
     use_https = bool(args.https or (args.ssl_certfile and args.ssl_keyfile))
     host = args.host if args.host is not None else ("0.0.0.0" if use_https else "127.0.0.1")
+    port = _find_available_port(host, args.port)
+    if port != args.port:
+        print(f"[Avviso] Porta {args.port} già occupata su {host}, uso automaticamente la porta libera {port}.")
 
     ssl_certfile: str | None = None
     ssl_keyfile: str | None = None
@@ -144,10 +162,10 @@ def main() -> None:
     app = create_app(cfg)
 
     scheme = "https" if use_https else "http"
-    local_url = f"{scheme}://127.0.0.1:{args.port}"
+    local_url = f"{scheme}://127.0.0.1:{port}"
     print(f"\nLocale: {local_url}")
     if use_https or host == "0.0.0.0":
-        lan_url = f"{scheme}://{lan_ip}:{args.port}"
+        lan_url = f"{scheme}://{lan_ip}:{port}"
         print(f"LAN / Smartphone: {lan_url}")
         if use_https and not args.ssl_certfile:
             print("(Certificato self-signed locale: al primo accesso accetta l'avviso del browser)")
@@ -158,7 +176,7 @@ def main() -> None:
     uvicorn.run(
         app,
         host=host,
-        port=args.port,
+        port=port,
         log_level="warning",
         ssl_certfile=ssl_certfile,
         ssl_keyfile=ssl_keyfile,
