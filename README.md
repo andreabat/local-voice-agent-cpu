@@ -141,7 +141,7 @@ Built-in local tools (via Ollama tool calling):
   uv run voice_web.py --docs ~/notes --wake-word hey_jarvis
   ```
 
-**External MCP stdio servers (`--mcp-config`)** — connect any local MCP server (Filesystem, Obsidian, Home Assistant, Calendar, Fetch, etc.) by copying [`mcp_servers.example.json`](mcp_servers.example.json) to `mcp_servers.json`:
+**External MCP stdio servers (`--mcp-config`)** — connect any local MCP server (including our bundled zero-dependency **[Luxir](https://luxir.org) C++ hybrid search MCP server** in [`scripts/luxir_mcp_server.py`](scripts/luxir_mcp_server.py), Filesystem, Obsidian, Home Assistant, Fetch, etc.) by copying [`mcp_servers.example.json`](mcp_servers.example.json) to `mcp_servers.json`:
 ```bash
 # CLI with MCP servers + automatic IT/EN/ES/PT language switching
 uv run voice_chat.py --asr tinyasr --auto-lang --mcp-config mcp_servers.json

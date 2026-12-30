@@ -1,9 +1,18 @@
 {
   "mcpServers": {
+    "luxir": {
+      "command": "python3",
+      "args": ["scripts/luxir_mcp_server.py"],
+      "env": {
+        "LUXIR_URL": "http://localhost:9400",
+        "LUXIR_COLLECTION": "notes"
+      },
+      "disabled": false
+    },
     "filesystem": {
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
-      "disabled": false
+      "disabled": true
     },
     "fetch": {
       "command": "uvx",
