@@ -133,6 +133,11 @@ Tool locali integrati (via Ollama tool calling):
 - **Timer parlati**: *"Metti un timer di 10 secondi per il caffè"* (avvisa a voce allo scadere)
 - **Note vocali** (`output/notes.json`): *"Salva una nota: comprare il latte"* / *"Leggimi le mie note"*
 - **Wikipedia IT**: *"Cerca su Wikipedia chi era Alan Turing"*
+- **RAG locale su documenti (`--docs path/to/folder`)**: ricerca Okapi BM25 100% CPU zero-dipendenze (tool `search_docs`, <1 ms) sui tuoi file `.md`/`.txt`/`.yaml`/`.json` o vault Obsidian:
+  ```fish
+  uv run voice_chat.py --asr tinyasr --docs ~/notes
+  uv run voice_web.py --docs ~/notes --wake-word hey_jarvis
+  ```
 
 **Server MCP stdio esterni (`--mcp-config`)** — collega qualsiasi server MCP locale (Filesystem, Obsidian, Home Assistant, calendario, Fetch, ecc.) copiando [`mcp_servers.example.json`](mcp_servers.example.json) in `mcp_servers.json`:
 ```fish

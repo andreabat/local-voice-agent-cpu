@@ -158,6 +158,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lang", default="it", help="Lingua (default: it)")
     p.add_argument("--auto-lang", action="store_true", help="Rileva automaticamente la lingua (IT/EN/ES/PT) e adatta risposta e voce")
     p.add_argument("--mcp-config", type=Path, default=None, help="File JSON server MCP stdio (es. mcp_servers.json)")
+    p.add_argument("--docs", type=Path, default=None, help="Cartella o file di documenti locali (.md/.txt) per RAG BM25 via tool search_docs")
     p.add_argument("--no-turn-detector", action="store_true", help="Disabilita LiveKit Turn Detector (solo VAD)")
     p.add_argument("--no-tools", action="store_true", help="Disabilita tool calling locale (ora, meteo, timer, note, wikipedia)")
     p.add_argument("--session", default=None, help="Nome sessione per salvare/riprendere la cronologia (output/sessions/<nome>.json)")
@@ -218,6 +219,7 @@ def main() -> None:
         wake_timeout_s=args.wake_timeout,
         auto_language=args.auto_lang,
         mcp_config=args.mcp_config,
+        docs_dir=args.docs,
     )
     agent = FullDuplexVoiceAgent(cfg)
     agent.run()

@@ -65,6 +65,7 @@ class WebAgentConfig:
     wake_timeout_s: float = 30.0
     auto_language: bool = False
     mcp_config: Path | None = None
+    docs_dir: Path | None = None
 
 
 class SharedVoiceRuntime:
@@ -108,7 +109,11 @@ class SharedVoiceRuntime:
         print(f"  [4/5] TTS {self.tts.speaker_label} pronto")
 
         self.toolbox = (
-            LocalToolbox(on_timer_fire=self._handle_timer_fire, mcp_config=cfg.mcp_config)
+            LocalToolbox(
+                on_timer_fire=self._handle_timer_fire,
+                mcp_config=cfg.mcp_config,
+                docs_dir=cfg.docs_dir,
+            )
             if cfg.enable_tools
             else None
         )

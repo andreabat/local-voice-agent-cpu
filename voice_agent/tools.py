@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from .mcp_client import MCPToolRegistry
+from .rag import LocalDocIndex
 
 NOTES_PATH = Path("output/notes.json")
 
@@ -138,14 +139,45 @@ class LocalToolbox:
         self,
         on_timer_fire: Callable[[str], None] | None = None,
         mcp_config: Path | None = None,
+        docs_dir: Path | None = None,
     ) -> None:
         self._on_timer_fire = on_timer_fire
         self._http = httpx.Client(timeout=8.0, headers={"User-Agent": "NeuTTS-VoiceAgent/1.0"})
         self._timers: list[threading.Timer] = []
         self._mcp: MCPToolRegistry | None = MCPToolRegistry(mcp_config) if mcp_config is not None else None
+        self._rag: LocalDocIndex | None = None
+        if docs_dir is not None:
+            self._rag = LocalDocIndex(docs_dir)
+            print(
+                f"  [RAG] Indicizzati {self._rag.chunk_count} chunk da "
+                f"{self._rag.file_count} file in {docs_dir}"
+            )
 
     def ollama_schemas(self) -> list[dict[str, Any]]:
         schemas = list(TOOLS_SCHEMA)
+        if self._rag is not None:
+            schemas.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "search_docs",
+                        "description": (
+                            "Cerca nei documenti, appunti e file locali caricati dall'utente (RAG BM25). "
+                            "Usa questo tool quando l'utente fa domande sui propri file, appunti, manuali o documentazione."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {
+                                    "type": "string",
+                                    "description": "Parole chiave o domanda da cercare nei documenti locali",
+                                }
+                            },
+                            "required": ["query"],
+                        },
+                    },
+                }
+            )
         if self._mcp is not None:
             schemas.extend(self._mcp.ollama_schemas())
         return schemas
@@ -178,6 +210,8 @@ class LocalToolbox:
                 return self._list_notes()
             if name == "search_wikipedia":
                 return self._search_wikipedia(str(arguments.get("topic", "")))
+            if name == "search_docs" and self._rag is not None:
+                return self._rag.search(str(arguments.get("query", "")))
             if self._mcp is not None and self._mcp.has_tool(name):
                 return self._mcp.execute(name, arguments)
             return f"Tool sconosciuto: {name}"

@@ -54,6 +54,7 @@ class AgentConfig:
     wake_timeout_s: float = 30.0
     auto_language: bool = False
     mcp_config: Path | None = None
+    docs_dir: Path | None = None
 
 
 class FullDuplexVoiceAgent:
@@ -120,7 +121,11 @@ class FullDuplexVoiceAgent:
         self.tts.warmup()
         print(f"  [4/5] TTS {self.tts.speaker_label} pronto")
         self.toolbox = (
-            LocalToolbox(on_timer_fire=self._speak_notification, mcp_config=config.mcp_config)
+            LocalToolbox(
+                on_timer_fire=self._speak_notification,
+                mcp_config=config.mcp_config,
+                docs_dir=config.docs_dir,
+            )
             if config.enable_tools
             else None
         )
