@@ -115,6 +115,39 @@ class NeuTTSBackend:
             return clean
         return None
 
+    def clone_voice(
+        self,
+        name: str,
+        audio_wav: Path,
+        transcript: str,
+        language: str = "it",
+        voices_dir: Path = Path("output/voices"),
+    ) -> str:
+        """Codifica una clip audio in `.mtv` + `.json`, la carica in memoria e la attiva subito."""
+        safe = "".join(ch for ch in name.strip().lower() if ch.isalnum() or ch in ("_", "-"))
+        if not safe:
+            raise ValueError("Nome voce non valido.")
+        voices_dir.mkdir(parents=True, exist_ok=True)
+        mtv_path = voices_dir / f"{safe}.mtv"
+        meta_path = voices_dir / f"{safe}.json"
+        voice_key = f"custom_{safe}"
+
+        self._tts.add_voice(
+            name=voice_key,
+            audio=audio_wav,
+            transcript=transcript,
+            language=language,
+            save_as=mtv_path,
+        )
+        meta_path.write_text(
+            json.dumps({"name": safe, "language": language, "transcript": transcript}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        self._loaded_custom.add(voice_key)
+        self.speaker = voice_key
+        self.speaker_label = f"neutts:{safe}"
+        return safe
+
     def set_language(self, language: str, auto_switch_stock_voice: bool = True) -> str | None:
         """Aggiorna la lingua di sintesi; se si usa una voce stock, cambia speaker di default."""
         self.language = language

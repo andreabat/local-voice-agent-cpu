@@ -89,8 +89,10 @@ def main() -> None:
     p.add_argument("--https", action="store_true", help="Abilita HTTPS locale + QR code per accesso da smartphone in LAN/Tailscale")
     p.add_argument("--ssl-certfile", type=Path, default=None, help="Percorso certificato TLS personalizzato (.crt/.pem)")
     p.add_argument("--ssl-keyfile", type=Path, default=None, help="Percorso chiave privata TLS personalizzata (.key)")
-    p.add_argument("--model", default="qwen3:8b", help="Modello Ollama (default: qwen3:8b)")
-    p.add_argument("--ollama-url", default="http://localhost:11434", help="URL Ollama")
+    p.add_argument("--model", default="qwen3:8b", help="Modello LLM (default: qwen3:8b)")
+    p.add_argument("--llm-api", choices=["ollama", "openai"], default="ollama", help="Protocollo LLM: ollama (default) o openai (/v1/chat/completions per llama-server, LM Studio, vLLM, MLX)")
+    p.add_argument("--ollama-url", "--api-base", dest="ollama_url", default="http://localhost:11434", help="URL base LLM (Ollama o OpenAI-compatible)")
+    p.add_argument("--api-key", default=None, help="API key opzionale per endpoint OpenAI-compatible (oppure env OPENAI_API_KEY)")
     p.add_argument("--asr", choices=["tinyasr", "parakeet"], default="tinyasr", help="Motore ASR (default: tinyasr)")
     p.add_argument("--tts", choices=["neutts", "kokoro"], default="neutts", help="Motore TTS (default: neutts)")
     p.add_argument("--speaker", default="giulia", help="Voce di default (es. giulia, marco)")
@@ -121,7 +123,9 @@ def main() -> None:
 
     cfg = WebAgentConfig(
         model=args.model,
+        llm_api=args.llm_api,
         ollama_url=args.ollama_url,
+        api_key=args.api_key,
         asr_engine=args.asr,
         tts_engine=args.tts,
         speaker=args.speaker,

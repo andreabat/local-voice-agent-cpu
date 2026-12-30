@@ -16,7 +16,7 @@ import sounddevice as sd
 
 from .asr import ASRBackend, ItalianASR, TinyASRBackend, TinyASRStreamSession
 from .language import LANGUAGE_LABELS, detect_language
-from .llm import OllamaChat
+from .llm import create_llm_client
 from .tools import LocalToolbox
 from .tts import KokoroTTSBackend, NeuTTSBackend, TTSBackend
 from .turn_detector import LiveKitTurnDetector
@@ -27,7 +27,9 @@ from .wakeword import LiveKitWakeWord, make_wake_chime
 @dataclass
 class AgentConfig:
     model: str = "qwen3:8b"
+    llm_api: str = "ollama"
     ollama_url: str = "http://localhost:11434"
+    api_key: str | None = None
     asr_engine: str = "parakeet"
     tts_engine: str = "neutts"
     speaker: str = "giulia"
@@ -122,13 +124,15 @@ class FullDuplexVoiceAgent:
             if config.enable_tools
             else None
         )
-        self.llm = OllamaChat(
+        self.llm = create_llm_client(
+            api=config.llm_api,
             model=config.model,
             base_url=config.ollama_url,
+            api_key=config.api_key,
             toolbox=self.toolbox,
         )
         self.llm.warmup()
-        print(f"  [5/5] Ollama ({config.model}) pre-caricato in RAM")
+        print(f"  [5/5] LLM {config.llm_api} ({config.model}) pronto")
         self.wake_word: LiveKitWakeWord | None = None
         if config.wake_word:
             self.wake_word = LiveKitWakeWord(

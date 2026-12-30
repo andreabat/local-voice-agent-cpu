@@ -26,7 +26,7 @@ flowchart LR
   - `parakeet` *(CLI default)*: NVIDIA Parakeet TDT 0.6B v3 (ONNX INT8 via `onnx-asr`)
   - `tinyasr` *(Web UI default)*: [Telegram TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) (`libtinyasr.so` Rust INT4, 36 MB `en-es-it-pt.tzf`, **live word-by-word streaming** + native EOU)
 - **Semantic Turn Detection**: [`livekit/turn-detector`](https://huggingface.co/livekit/turn-detector) (`v0.4.1-intl`, ONNX INT8) or TinyASR's native EOU (`--no-turn-detector`)
-- **LLM**: Local Ollama with parallel streaming (`think: false`, `keep_alive: 15m`, default `qwen3:8b`, fast alternative `qwen2.5:3b`) + **local tool calling**
+- **LLM**: Local Ollama in parallel streaming (`think: false`, `keep_alive: 15m`, default `qwen3:8b`, fast alternative `qwen2.5:3b`) **or any OpenAI-compatible server** (`--llm-api openai --api-base http://localhost:8080/v1` for `llama-server`, LM Studio, vLLM, MLX) + **local & MCP tool calling**
 - **Text-to-Speech (`--tts`)**:
   - `neutts` *(default)*: `NeuTTSMini.infer_stream` / `infer_stream_with_words` (`ggml` CPU, 24 kHz, built-in voices `giulia`/`marco` + `.mtv` voice cloning)
   - `kokoro`: Kokoro-82M (ONNX CPU, Italian voices `if_sara`/`im_nicola`)
@@ -78,6 +78,9 @@ uv run voice_chat.py --asr parakeet
 # Switch Ollama model (e.g. qwen2.5:3b for lower latency)
 uv run voice_chat.py --model qwen2.5:3b
 uv run voice_chat.py --model qwen3:8b
+
+# Or use any OpenAI-compatible backend (llama-server, LM Studio, vLLM, MLX)
+uv run voice_chat.py --llm-api openai --api-base http://localhost:8080/v1 --model local-model
 
 # Use a custom cloned voice (.mtv created with record_voice.py)
 uv run voice_chat.py --voice-file output/voices/my_voice.mtv
@@ -165,7 +168,8 @@ A local web app (`FastAPI` + full-duplex audio WebSocket) featuring:
 - **60 FPS animated Canvas orb** reacting live to both microphone and assistant audio levels
 - **Frame-accurate word-by-word karaoke captions** synced with `NeuTTSMini.infer_stream_with_words()`
 - **Live TinyASR partial transcripts** while you speak
-- **Browser WebRTC Echo Cancellation (AEC)** — works smoothly even without headphones
+- **Browser WebRTC Echo Cancellation (AEC)** + off-main-thread **`AudioWorkletNode`** mic capture (smooth on desktop, iOS Safari, and Android Chrome)
+- **Live Voice Cloning directly from the browser**: click **Clona voce** to record 6.5s or upload any audio file (WAV/MP3/FLAC) → auto-transcribed, encoded to `.mtv`, and activated on the fly
 - **Optional Wake Word in the browser** (`--wake-word hey_jarvis`) with a dedicated Standby orb state, chime, and Standby/Wake toggle button
 - **Smartphone / LAN HTTPS mode (`--https`)**: auto-generates a local SAN TLS certificate (`openssl` / `mkcert`) and prints a **QR code in the terminal** to open Voice Mode directly from your phone
 - **Voice selector** (`.mtv` + built-in), **Ollama model picker**, live **Tool execution badges**, and text input fallback

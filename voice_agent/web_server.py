@@ -3,24 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import collections
 import json
 import queue
 import re
 import threading
 import time
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import httpx
 import numpy as np
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
 
 from .asr import ASRBackend, ItalianASR, TinyASRBackend, TinyASRStreamSession
 from .language import LANGUAGE_LABELS, detect_language
-from .llm import OllamaChat
+from .llm import create_llm_client
 from .tools import LocalToolbox
 from .tts import KokoroTTSBackend, NeuTTSBackend, TTSBackend
 from .turn_detector import LiveKitTurnDetector
@@ -30,10 +32,20 @@ from .wakeword import LiveKitWakeWord, WakeWordHit, make_wake_chime
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 
+class CloneVoiceRequest(BaseModel):
+    name: str
+    language: str = "it"
+    pcm16_b64: str
+    sample_rate: int = 16_000
+    transcript: str = ""
+
+
 @dataclass
 class WebAgentConfig:
     model: str = "qwen3:8b"
+    llm_api: str = "ollama"
     ollama_url: str = "http://localhost:11434"
+    api_key: str | None = None
     asr_engine: str = "tinyasr"
     tts_engine: str = "neutts"
     speaker: str = "giulia"
@@ -100,16 +112,18 @@ class SharedVoiceRuntime:
             if cfg.enable_tools
             else None
         )
-        self.llm = OllamaChat(
+        self.llm = create_llm_client(
+            api=cfg.llm_api,
             model=cfg.model,
             base_url=cfg.ollama_url,
+            api_key=cfg.api_key,
             toolbox=self.toolbox,
         )
         try:
             self.llm.warmup()
-            print(f"  [5/5] Ollama ({cfg.model}) pre-caricato in RAM")
+            print(f"  [5/5] LLM {cfg.llm_api} ({cfg.model}) pronto")
         except Exception as exc:
-            print(f"  [5/5] Avviso warmup Ollama: {exc}")
+            print(f"  [5/5] Avviso warmup LLM: {exc}")
 
         self.wake_word: LiveKitWakeWord | None = None
         self.wake_chime: np.ndarray | None = None
@@ -138,15 +152,7 @@ class SharedVoiceRuntime:
         return custom + [v for v in stock if v not in custom]
 
     def available_models(self) -> list[str]:
-        try:
-            r = httpx.get(f"{self.cfg.ollama_url.rstrip('/')}/api/tags", timeout=2.0)
-            r.raise_for_status()
-            models = [m["name"] for m in r.json().get("models", []) if "embed" not in m["name"]]
-            if self.cfg.model not in models:
-                models.insert(0, self.cfg.model)
-            return models
-        except Exception:
-            return [self.cfg.model]
+        return self.llm.list_models()
 
     def close(self) -> None:
         if self.toolbox is not None:
@@ -657,6 +663,65 @@ def create_app(cfg: WebAgentConfig) -> FastAPI:
             "voices": runtime.available_voices(),
             "models": runtime.available_models(),
             "wake_word": runtime.wake_word.name if runtime.wake_word else None,
+            "can_clone": isinstance(runtime.tts, NeuTTSBackend),
+        }
+
+    @app.post("/api/voices/clone")
+    async def clone_voice_endpoint(req: CloneVoiceRequest) -> dict[str, Any]:
+        if not isinstance(runtime.tts, NeuTTSBackend):
+            raise HTTPException(status_code=400, detail="Voice cloning disponibile solo con NeuTTS Mini 1.")
+        safe = "".join(ch for ch in req.name.strip().lower() if ch.isalnum() or ch in ("_", "-"))
+        if not safe:
+            raise HTTPException(status_code=400, detail="Inserisci un nome voce valido (lettere/numeri).")
+        try:
+            pcm_bytes = base64.b64decode(req.pcm16_b64)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Audio base64 non valido: {exc}") from exc
+        if len(pcm_bytes) < 16_000:
+            raise HTTPException(status_code=400, detail="Registrazione troppo breve (minimo ~1 secondo).")
+
+        def _do_clone() -> tuple[str, str]:
+            voices_dir = Path("output/voices")
+            voices_dir.mkdir(parents=True, exist_ok=True)
+            wav_path = voices_dir / f"{safe}.wav"
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(req.sample_rate)
+                wf.writeframes(pcm_bytes)
+
+            transcript = req.transcript.strip()
+            if not transcript:
+                samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                if req.sample_rate != 16_000:
+                    n_out = int(round(len(samples) * 16_000 / req.sample_rate))
+                    samples = np.interp(
+                        np.linspace(0.0, 1.0, n_out, endpoint=False),
+                        np.linspace(0.0, 1.0, len(samples), endpoint=False),
+                        samples,
+                    ).astype(np.float32)
+                transcript = runtime.asr.transcribe(samples).strip()
+            if not transcript:
+                raise ValueError("Trascrizione automatica vuota: riprova parlando più chiaramente o inserisci il testo.")
+            assert isinstance(runtime.tts, NeuTTSBackend)
+            cloned = runtime.tts.clone_voice(
+                name=safe,
+                audio_wav=wav_path,
+                transcript=transcript,
+                language=req.language,
+                voices_dir=voices_dir,
+            )
+            return cloned, transcript
+
+        try:
+            voice_name, transcript = await asyncio.to_thread(_do_clone)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "voice": voice_name,
+            "transcript": transcript,
+            "voices": runtime.available_voices(),
         }
 
     @app.websocket("/ws/voice")

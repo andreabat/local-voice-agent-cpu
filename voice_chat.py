@@ -145,8 +145,10 @@ def run_self_test(args: argparse.Namespace) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Agente vocale full-duplex locale in italiano")
-    p.add_argument("--model", default="qwen3:8b", help="Modello Ollama (es. qwen3:8b, gemma3:4b, qwen3:4b)")
-    p.add_argument("--ollama-url", default="http://localhost:11434", help="URL server Ollama")
+    p.add_argument("--model", default="qwen3:8b", help="Modello LLM (es. qwen3:8b, qwen2.5:3b)")
+    p.add_argument("--llm-api", choices=["ollama", "openai"], default="ollama", help="Protocollo LLM: ollama (default) o openai (/v1/chat/completions per llama-server, LM Studio, vLLM, MLX)")
+    p.add_argument("--ollama-url", "--api-base", dest="ollama_url", default="http://localhost:11434", help="URL base LLM (default: http://localhost:11434; es. http://localhost:8080/v1 per llama-server)")
+    p.add_argument("--api-key", default=None, help="API key opzionale per endpoint OpenAI-compatible (oppure env OPENAI_API_KEY)")
     p.add_argument("--asr", choices=["parakeet", "tinyasr"], default="parakeet", help="Motore ASR: parakeet (ONNX INT8) o tinyasr (Rust INT4)")
     p.add_argument("--tts", choices=["neutts", "kokoro"], default="neutts", help="Motore TTS: neutts o kokoro (default: neutts)")
     p.add_argument("--speaker", default="giulia", help="Voce (NeuTTS: giulia/marco; Kokoro: if_sara/im_nicola)")
@@ -192,7 +194,9 @@ def main() -> None:
 
     cfg = AgentConfig(
         model=args.model,
+        llm_api=args.llm_api,
         ollama_url=args.ollama_url,
+        api_key=args.api_key,
         asr_engine=args.asr,
         tts_engine=args.tts,
         speaker=args.speaker,

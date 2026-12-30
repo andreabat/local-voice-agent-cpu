@@ -324,6 +324,67 @@
       outline: none;
     }
     .text-form input:focus { border-color: var(--cerulean); }
+
+    /* Voice Cloning Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(8, 11, 16, 0.72);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 100%;
+      max-width: 440px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .modal-card h2 { font-size: 16px; font-weight: 600; margin: 0; }
+    .modal-row { display: flex; gap: 10px; }
+    .modal-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      flex: 1;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .modal-field input, .modal-field select, .modal-field textarea {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 12px;
+      color: var(--ink);
+      font: inherit;
+      font-size: 13.5px;
+      outline: none;
+    }
+    .modal-field input:focus, .modal-field textarea:focus { border-color: var(--cerulean); }
+    .rec-bar {
+      height: 6px;
+      background: var(--bg);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .rec-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--cerulean);
+      transition: width 0.1s linear;
+    }
+    .modal-status { font-size: 12.5px; color: var(--muted); min-height: 18px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
   </style>
 </head>
 <body>
@@ -342,6 +403,7 @@
         Modello
         <select id="modelSelect"></select>
       </label>
+      <button id="cloneBtn" class="btn-ghost" type="button" style="display:none;">Clona voce</button>
       <button id="standbyBtn" class="btn-ghost" type="button" style="display:none;">Standby</button>
       <button id="resetBtn" class="btn-ghost" type="button">Azzera memoria</button>
     </div>
@@ -379,13 +441,62 @@
     </form>
   </footer>
 
+  <div id="cloneModal" class="modal-backdrop">
+    <div class="modal-card">
+      <h2>Clona una nuova voce (.mtv)</h2>
+      <div class="modal-row">
+        <label class="modal-field">
+          Nome voce
+          <input id="cloneName" type="text" placeholder="es. mia_voce" autocomplete="off" />
+        </label>
+        <label class="modal-field" style="max-width:120px;">
+          Lingua
+          <select id="cloneLang">
+            <option value="it">Italiano</option>
+            <option value="en">English</option>
+            <option value="es">Español</option>
+            <option value="pt">Português</option>
+          </select>
+        </label>
+      </div>
+      <div class="modal-row">
+        <button id="cloneRecBtn" class="btn-primary" type="button" style="flex:1;">Registra 6.5s</button>
+        <label class="btn-ghost" style="display:inline-flex; align-items:center; justify-content:center; cursor:pointer;">
+          Carica audio
+          <input id="cloneFileInput" type="file" accept="audio/*" style="display:none;" />
+        </label>
+      </div>
+      <div class="rec-bar"><div id="cloneProgress" class="rec-bar-fill"></div></div>
+      <label class="modal-field">
+        Trascrizione (opzionale — se vuota viene trascritta automaticamente)
+        <textarea id="cloneTranscript" rows="2" placeholder="Lascia vuoto per trascrizione automatica..."></textarea>
+      </label>
+      <div id="cloneStatus" class="modal-status"></div>
+      <div class="modal-actions">
+        <button id="cloneCancelBtn" class="btn-ghost" type="button">Chiudi</button>
+        <button id="cloneSaveBtn" class="btn-primary" type="button" disabled>Salva e attiva</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const statusDot = document.getElementById("statusDot");
     const asrBadge = document.getElementById("asrBadge");
     const voiceSelect = document.getElementById("voiceSelect");
     const modelSelect = document.getElementById("modelSelect");
+    const cloneBtn = document.getElementById("cloneBtn");
     const standbyBtn = document.getElementById("standbyBtn");
     const resetBtn = document.getElementById("resetBtn");
+    const cloneModal = document.getElementById("cloneModal");
+    const cloneName = document.getElementById("cloneName");
+    const cloneLang = document.getElementById("cloneLang");
+    const cloneRecBtn = document.getElementById("cloneRecBtn");
+    const cloneFileInput = document.getElementById("cloneFileInput");
+    const cloneProgress = document.getElementById("cloneProgress");
+    const cloneTranscript = document.getElementById("cloneTranscript");
+    const cloneStatus = document.getElementById("cloneStatus");
+    const cloneCancelBtn = document.getElementById("cloneCancelBtn");
+    const cloneSaveBtn = document.getElementById("cloneSaveBtn");
     const micBtn = document.getElementById("micBtn");
     const interruptBtn = document.getElementById("interruptBtn");
     const textForm = document.getElementById("textForm");
@@ -401,10 +512,13 @@
     let ws = null;
     let audioCtx = null;
     let micStream = null;
-    let micProcessor = null;
+    let micNode = null;
+    let micSource = null;
+    let workletLoaded = false;
     let micActive = false;
     let ttsSampleRate = 24000;
     let wakeWordName = null;
+    let clonePcm16 = null;
 
     let agentState = "idle"; // standby | idle | listening | thinking | speaking
     let micLevel = 0;
@@ -572,7 +686,45 @@
       };
     }
 
-    // Downsample float32 browser sample rate -> 16 kHz Int16 PCM
+    // Inline AudioWorklet processor (off-main-thread RMS + 16 kHz Int16 downsampling)
+    const WORKLET_CODE = `
+      class MicPcmWorklet extends AudioWorkletProcessor {
+        constructor() {
+          super();
+          this.buf = [];
+          this.bufLen = 0;
+          this.chunkSize = 1600;
+        }
+        process(inputs) {
+          const inp = inputs[0] && inputs[0][0];
+          if (!inp || inp.length === 0) return true;
+          this.buf.push(new Float32Array(inp));
+          this.bufLen += inp.length;
+          if (this.bufLen >= this.chunkSize) {
+            const merged = new Float32Array(this.bufLen);
+            let off = 0;
+            for (const b of this.buf) { merged.set(b, off); off += b.length; }
+            this.buf = [];
+            this.bufLen = 0;
+            let sum = 0;
+            for (let i = 0; i < merged.length; i += 4) sum += merged[i] * merged[i];
+            const rms = Math.sqrt(sum / (merged.length / 4));
+            const ratio = sampleRate / 16000;
+            const outLen = Math.floor(merged.length / ratio);
+            const pcm16 = new Int16Array(outLen);
+            for (let i = 0; i < outLen; i++) {
+              const s = Math.max(-1, Math.min(1, merged[Math.floor(i * ratio)]));
+              pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+            }
+            this.port.postMessage({ rms, pcm: pcm16.buffer }, [pcm16.buffer]);
+          }
+          return true;
+        }
+      }
+      registerProcessor("mic-pcm-worklet", MicPcmWorklet);
+    `;
+
+    // Fallback downsampler for browsers without AudioWorklet or for Voice Cloning
     function downsampleTo16kInt16(input, inRate) {
       const ratio = inRate / 16000;
       const outLen = Math.floor(input.length / ratio);
@@ -585,15 +737,28 @@
       return out;
     }
 
+    function int16ToBase64(int16Arr) {
+      const bytes = new Uint8Array(int16Arr.buffer, int16Arr.byteOffset, int16Arr.byteLength);
+      let bin = "";
+      const step = 0x8000;
+      for (let i = 0; i < bytes.length; i += step) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + step));
+      }
+      return btoa(bin);
+    }
+
     async function toggleMic() {
       if (micActive) {
-        if (micProcessor) micProcessor.disconnect();
+        if (micNode) micNode.disconnect();
+        if (micSource) micSource.disconnect();
         if (micStream) micStream.getTracks().forEach(t => t.stop());
+        micNode = null;
+        micSource = null;
         micActive = false;
         micLevel = 0;
         micBtn.textContent = "Avvia microfono";
         micBtn.classList.remove("active");
-        setState("idle");
+        setState(wakeWordName ? "standby" : "idle");
         return;
       }
 
@@ -606,24 +771,151 @@
           channelCount: 1,
         },
       });
-      const source = audioCtx.createMediaStreamSource(micStream);
-      micProcessor = audioCtx.createScriptProcessor(2048, 1, 1);
-      micProcessor.onaudioprocess = (e) => {
-        if (!micActive || !ws || ws.readyState !== WebSocket.OPEN) return;
-        const inp = e.inputBuffer.getChannelData(0);
-        let sum = 0;
-        for (let i = 0; i < inp.length; i += 4) sum += inp[i] * inp[i];
-        micLevel = Math.min(1, Math.sqrt(sum / (inp.length / 4)) * 5.0);
-        const pcm16 = downsampleTo16kInt16(inp, audioCtx.sampleRate);
-        ws.send(pcm16.buffer);
-      };
-      source.connect(micProcessor);
-      micProcessor.connect(audioCtx.destination);
+      micSource = audioCtx.createMediaStreamSource(micStream);
+
+      if (audioCtx.audioWorklet) {
+        if (!workletLoaded) {
+          const blobUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: "application/javascript" }));
+          await audioCtx.audioWorklet.addModule(blobUrl);
+          URL.revokeObjectURL(blobUrl);
+          workletLoaded = true;
+        }
+        micNode = new AudioWorkletNode(audioCtx, "mic-pcm-worklet");
+        micNode.port.onmessage = (ev) => {
+          if (!micActive || !ws || ws.readyState !== WebSocket.OPEN) return;
+          micLevel = Math.min(1, ev.data.rms * 5.0);
+          ws.send(ev.data.pcm);
+        };
+        micSource.connect(micNode);
+      } else {
+        micNode = audioCtx.createScriptProcessor(2048, 1, 1);
+        micNode.onaudioprocess = (e) => {
+          if (!micActive || !ws || ws.readyState !== WebSocket.OPEN) return;
+          const inp = e.inputBuffer.getChannelData(0);
+          let sum = 0;
+          for (let i = 0; i < inp.length; i += 4) sum += inp[i] * inp[i];
+          micLevel = Math.min(1, Math.sqrt(sum / (inp.length / 4)) * 5.0);
+          const pcm16 = downsampleTo16kInt16(inp, audioCtx.sampleRate);
+          ws.send(pcm16.buffer);
+        };
+        micSource.connect(micNode);
+        micNode.connect(audioCtx.destination);
+      }
 
       micActive = true;
       micBtn.textContent = "Disattiva microfono";
       micBtn.classList.add("active");
-      setState("idle");
+      setState(agentState === "standby" ? "standby" : "idle");
+    }
+
+    async function recordCloneSample(seconds = 6.5) {
+      ensureAudioCtx();
+      clonePcm16 = null;
+      cloneSaveBtn.disabled = true;
+      cloneRecBtn.disabled = true;
+      cloneProgress.style.width = "0%";
+      cloneStatus.textContent = "Registrazione in corso... parla con tono naturale!";
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: true, channelCount: 1 },
+      });
+      const src = audioCtx.createMediaStreamSource(stream);
+      const chunks = [];
+      let recNode = null;
+      const startTs = performance.now();
+      const totalMs = seconds * 1000;
+
+      if (audioCtx.audioWorklet) {
+        if (!workletLoaded) {
+          const blobUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: "application/javascript" }));
+          await audioCtx.audioWorklet.addModule(blobUrl);
+          URL.revokeObjectURL(blobUrl);
+          workletLoaded = true;
+        }
+        recNode = new AudioWorkletNode(audioCtx, "mic-pcm-worklet");
+        recNode.port.onmessage = (ev) => chunks.push(new Int16Array(ev.data.pcm));
+        src.connect(recNode);
+      } else {
+        recNode = audioCtx.createScriptProcessor(2048, 1, 1);
+        recNode.onaudioprocess = (e) => {
+          chunks.push(downsampleTo16kInt16(e.inputBuffer.getChannelData(0), audioCtx.sampleRate));
+        };
+        src.connect(recNode);
+        recNode.connect(audioCtx.destination);
+      }
+
+      await new Promise((resolve) => {
+        const timer = setInterval(() => {
+          const elapsed = performance.now() - startTs;
+          const pct = Math.min(100, (elapsed / totalMs) * 100);
+          cloneProgress.style.width = `${pct}%`;
+          if (elapsed >= totalMs) {
+            clearInterval(timer);
+            resolve();
+          }
+        }, 60);
+      });
+
+      recNode.disconnect();
+      src.disconnect();
+      stream.getTracks().forEach(t => t.stop());
+
+      const totalSamples = chunks.reduce((acc, c) => acc + c.length, 0);
+      const merged = new Int16Array(totalSamples);
+      let off = 0;
+      for (const c of chunks) { merged.set(c, off); off += c.length; }
+      clonePcm16 = merged;
+      cloneRecBtn.disabled = false;
+      cloneSaveBtn.disabled = false;
+      cloneStatus.textContent = `Audio pronto (${(totalSamples / 16000).toFixed(1)}s @ 16 kHz). Premi "Salva e attiva".`;
+    }
+
+    async function loadCloneAudioFile(file) {
+      ensureAudioCtx();
+      cloneStatus.textContent = `Decodifica ${file.name}...`;
+      const buf = await file.arrayBuffer();
+      const decoded = await audioCtx.decodeAudioData(buf);
+      const mono = decoded.getChannelData(0);
+      clonePcm16 = downsampleTo16kInt16(mono, decoded.sampleRate);
+      cloneProgress.style.width = "100%";
+      cloneSaveBtn.disabled = false;
+      if (!cloneName.value.trim()) {
+        cloneName.value = file.name.replace(/\.[^.]+$/, "").replace(/[^\w-]/g, "_").toLowerCase();
+      }
+      cloneStatus.textContent = `File pronto (${(clonePcm16.length / 16000).toFixed(1)}s). Premi "Salva e attiva".`;
+    }
+
+    async function submitCloneVoice() {
+      const name = cloneName.value.trim();
+      if (!name || !clonePcm16) {
+        cloneStatus.textContent = "Inserisci un nome voce e registra o carica un audio.";
+        return;
+      }
+      cloneSaveBtn.disabled = true;
+      cloneStatus.textContent = "Trascrizione e codifica .mtv su CPU in corso...";
+      try {
+        const res = await fetch("/api/voices/clone", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name,
+            language: cloneLang.value,
+            pcm16_b64: int16ToBase64(clonePcm16),
+            sample_rate: 16000,
+            transcript: cloneTranscript.value.trim(),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Errore cloning");
+        voiceSelect.innerHTML = data.voices.map(v => `<option value="${v}">${v}</option>`).join("");
+        voiceSelect.value = data.voice;
+        appendLog("tool", `Nuova voce clonata e attivata: ${data.voice} ("${data.transcript}")`);
+        cloneModal.classList.remove("open");
+      } catch (err) {
+        cloneStatus.textContent = `Errore: ${err.message}`;
+      } finally {
+        cloneSaveBtn.disabled = false;
+      }
     }
 
     // 60 FPS Orb + Karaoke synchronization loop
@@ -716,6 +1008,24 @@
 
       modelSelect.innerHTML = meta.models.map(m => `<option value="${m}">${m}</option>`).join("");
       modelSelect.value = meta.model;
+
+      if (meta.can_clone) {
+        cloneBtn.style.display = "inline-flex";
+        cloneBtn.onclick = () => {
+          clonePcm16 = null;
+          cloneSaveBtn.disabled = true;
+          cloneProgress.style.width = "0%";
+          cloneStatus.textContent = "Registra 6.5s puliti oppure carica un file WAV/MP3/FLAC.";
+          cloneModal.classList.add("open");
+        };
+        cloneCancelBtn.onclick = () => cloneModal.classList.remove("open");
+        cloneRecBtn.onclick = () => recordCloneSample(6.5);
+        cloneFileInput.onchange = (e) => {
+          const f = e.target.files && e.target.files[0];
+          if (f) loadCloneAudioFile(f);
+        };
+        cloneSaveBtn.onclick = submitCloneVoice;
+      }
 
       if (meta.wake_word) {
         wakeWordName = meta.wake_word;
